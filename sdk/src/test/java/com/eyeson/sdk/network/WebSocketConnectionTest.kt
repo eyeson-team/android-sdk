@@ -73,6 +73,22 @@ class WebSocketConnectionTest {
     }
 
     @Test
+    fun messagesSentRightBeforeDisconnectAreDeliveredBeforeTheClose() = runTest {
+        server.enqueue(serverSocket.upgrade())
+
+        connection.events.test {
+            connection.connect()
+            assertEquals(WsOpen, awaitItem())
+
+            repeat(100) { assertTrue(connection.sendMessage("message $it")) }
+            connection.disconnect()
+
+            repeat(100) { assertEquals("message $it", serverSocket.takeMessage()) }
+            assertEquals(1001 to "BYE", serverSocket.takeClosing())
+        }
+    }
+
+    @Test
     fun sendMessageFailsAfterTheConnectionFailed() = runTest {
         server.enqueue(MockResponse(code = 401))
 

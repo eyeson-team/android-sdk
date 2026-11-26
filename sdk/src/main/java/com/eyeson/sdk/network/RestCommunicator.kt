@@ -4,13 +4,11 @@ import com.eyeson.sdk.di.NetworkModule
 import com.eyeson.sdk.exceptions.internal.FaultyInfoException
 import com.eyeson.sdk.model.api.MeetingDto
 import com.eyeson.sdk.model.api.toLocal
+import com.eyeson.sdk.model.local.api.Layout
 import com.eyeson.sdk.model.local.api.PermalinkMeetingInfo
 import com.eyeson.sdk.model.local.api.UserWithSignaling
 import com.eyeson.sdk.utils.Logger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 
 internal class RestCommunicator(
     private val apiUrl: String,
@@ -44,15 +42,6 @@ internal class RestCommunicator(
         }?.body?.toLocal() ?: return null
         return UserWithSignaling(user, userId)
     }
-
-    suspend fun getUserInfo(accessKey: String, userIds: List<String>): List<UserWithSignaling> =
-        coroutineScope {
-            userIds.map {
-                async {
-                    getUserInfo(accessKey, it)
-                }
-            }.awaitAll().filterNotNull()
-        }
 
     suspend fun sendChatMessage(accessKey: String, message: String): Int? =
         responseOrNull("Chat message") {
@@ -90,6 +79,11 @@ internal class RestCommunicator(
     suspend fun stopPresentation(accessKey: String): Int? =
         responseOrNull("Presentation stop") {
             restClient.stopPresentation(accessKey)
+        }?.code
+
+    suspend fun setLayout(accessKey: String, layout: Layout): Int? =
+        responseOrNull("Layout") {
+            restClient.setLayout(accessKey, layout)
         }?.code
 
     private fun <T> RestResponse<T>.bodyOrThrow(): T = body ?: throw FaultyInfoException(code)

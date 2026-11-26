@@ -4,6 +4,7 @@ package com.eyeson.sdk.model.sepp.incoming
 import com.eyeson.sdk.model.local.sepp.ChatIncoming
 import com.eyeson.sdk.model.sepp.base.SeppBaseCommandDto
 import com.eyeson.sdk.serializer.DateSerializer
+import com.eyeson.sdk.utils.toSignalingId
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.*
@@ -28,7 +29,7 @@ internal data class ChatIncomingDto(
 
     override fun toLocal(): ChatIncoming {
         return ChatIncoming(
-            userId = data.userId,
+            userId = data.userId.toSignalingId(),
             content = data.content,
             messageId = data.messageId,
             timestamp = data.timestamp

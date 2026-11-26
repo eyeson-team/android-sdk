@@ -3,6 +3,7 @@ package com.eyeson.sdk.model.meeting.incoming
 import com.eyeson.sdk.model.local.meeting.CustomMessageLocal
 import com.eyeson.sdk.model.meeting.base.MeetingBaseMessageDto
 import com.eyeson.sdk.serializer.DateSerializer
+import com.eyeson.sdk.utils.toSignalingId
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.*
@@ -19,7 +20,7 @@ internal data class CustomMessageDto(
         return CustomMessageLocal(
             content = content,
             createdAt = createdAt,
-            userId = userId
+            userId = userId.toSignalingId()
         )
     }
 }

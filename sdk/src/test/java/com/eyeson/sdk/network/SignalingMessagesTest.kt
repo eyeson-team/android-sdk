@@ -37,7 +37,9 @@ import kotlin.test.assertNotNull
  * The SEPP protocol has no public reference. The fixtures in `resources/signaling/` follow
  * messages of live meetings, with identifiers replaced and each SDP cut down to its first lines.
  * `src` of a `source_update` uses the signaling ids `signaling-2`, `signaling-3`, our own
- * `client-1` and the playback `media-playback-1`.
+ * `client-1` and the playback `media-5f0a1b2c3d4e5f6a7b8c9d0e`. As in live meetings, a
+ * playback's id there is the media server's, not the `playId` it was started with. `memberlist`
+ * also lists playbacks under `media`, which the SDK doesn't read.
  */
 class SignalingMessagesTest {
 
@@ -130,8 +132,16 @@ class SignalingMessagesTest {
     }
 
     @Test
+    fun chatSentThroughTheApiIsAttributedWithoutItsLegacySipDomain() = runTest {
+        val chat = signalingFixture("chat")
+            .replacing("signaling-2", "signaling-2@integrations.visocon.com")
+
+        assertEquals("signaling-2", assertIs<ChatIncoming>(receive(chat)).userId)
+    }
+
+    @Test
     fun sourceUpdateMarksNoPresenterAndNoScreenShareWithMinusOne() = runTest {
-        // EyesonMeeting treats -1 like null: nobody is sharing their screen.
+        // toVideoSourceUpdated treats -1 like null: nobody is sharing their screen.
         assertEquals(
             SourceUpdate(
                 sources = listOf("signaling-2", "signaling-3", "client-1"),
@@ -159,20 +169,19 @@ class SignalingMessagesTest {
         val update = assertIs<SourceUpdate>(receive(signalingFixture("source_update_playback")))
 
         assertEquals(
-            listOf("signaling-3", "client-1", "media-playback-1"),
+            listOf("signaling-3", "client-1", "media-5f0a1b2c3d4e5f6a7b8c9d0e"),
             update.videSources.map { update.sources[it] }
         )
         assertEquals(-1, update.desktopStreamingId)
     }
 
     @Test
-    fun memberListDuringPlaybackListsItsPlayIdButDoesNotCountIt() = runTest {
+    fun memberListDuringPlaybackDoesNotCountThePlayback() = runTest {
         assertEquals(
             MemberListUpdate(
                 added = emptyList(),
                 deleted = emptyList(),
-                memberCountAfterUpdate = 3,
-                mediaPlayIds = listOf("media-playback-1")
+                memberCountAfterUpdate = 3
             ),
             receive(signalingFixture("memberlist"))
         )
@@ -185,14 +194,12 @@ class SignalingMessagesTest {
                 MemberListUpdate(
                     added = emptyList(),
                     deleted = listOf("signaling-3"),
-                    memberCountAfterUpdate = 2,
-                    mediaPlayIds = emptyList()
+                    memberCountAfterUpdate = 2
                 ),
                 MemberListUpdate(
                     added = listOf("signaling-3"),
                     deleted = emptyList(),
-                    memberCountAfterUpdate = 3,
-                    mediaPlayIds = emptyList()
+                    memberCountAfterUpdate = 3
                 )
             ),
             receiveAll(signalingFixture("memberlist_leave"), signalingFixture("memberlist_join"))

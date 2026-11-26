@@ -13,6 +13,13 @@ The format is based on [Keep a Changelog] and this project adheres to
   - `updateScreenShareOptions`
   - `getMediaOptions`
   - `eglBaseContext`, static and valid for the whole process
+  - `setLayout`, suspending until the API answers with a `LayoutResponse`
+- `Layout`, `LayoutMode`, `LayoutFitting`, `AudioInsert`, `AudioInsertPosition`, `LayoutResponse`
+- `LayoutName`, the predefined layouts with the spots of their 4:3 and widescreen maps
+- `EyesonEvent`
+  - `LayoutUpdated` with `LayoutUpdate`, on joining and on every layout change
+- `MeetingOptions.LayoutMapEntry`
+  - `fitting`
 - `AudioOptions`, fixed per `EyesonMeeting` instance
   - `audioMaxAverageBitrateKbps`
   - `echoCancellation`, `hardwareAcousticEchoCanceler`, `autoGainControl`, `highpassFilter`,
@@ -32,6 +39,8 @@ The format is based on [Keep a Changelog] and this project adheres to
 - Demo app
   - Video settings while in a meeting
   - Screen share settings while sharing the screen
+  - Layout settings while in a meeting, with participants and playbacks assigned to the spots of
+    a layout
 ### Changed
 - `EyesonMeeting` constructor takes `audioOptions`, `videoOptions`, `screenShareOptions` and
   `sdkOptions`
@@ -49,6 +58,8 @@ The format is based on [Keep a Changelog] and this project adheres to
   - `MeetingTerminated` and `MeetingJoinFailed` emitted after leaving, so rejoining from their
     handler works
   - `enabledLogging` -> `enableLogging`
+  - `UserListUpdated` only after `UserJoined` or `UserLeft`, no longer for member list updates
+    that change no participant
   - `getEglContext` -> static `eglBaseContext`
   - `setVideoEnabled`, `switchCamera`, `switchCameraTo`, `startScreenShare` no-ops without
     `sendVideo`
@@ -62,7 +73,8 @@ The format is based on [Keep a Changelog] and this project adheres to
   - onMeetingTerminated -> MeetingTerminated
   - onMeetingLocked -> MeetingLocked
   - onStreamingModeChanged -> StreamingModeChanged
-  - onVideoSourceUpdate -> VideoSourceUpdated
+  - onVideoSourceUpdate -> VideoSourceUpdated, with visiblePlaybackIds of the visible playbacks;
+    visibleUsers in the order of their positions in the layout
   - onAudioMutedBy -> AudioMutedBy
   - onMediaPlayback -> MediaPlayback
   - onMediaPlaybackStartResponse -> MediaPlaybackStarted
@@ -77,7 +89,7 @@ The format is based on [Keep a Changelog] and this project adheres to
   - onOptionsUpdate -> OptionsUpdated
   - onUserJoinedMeeting -> UserJoined
   - onUserLeftMeeting -> UserLeft
-  - onUserListUpdate -> UserListUpdated
+  - onUserListUpdate -> UserListUpdated, without playbackPlayIds (see MediaPlayback)
   - onVoiceActivity -> VoiceActivityChanged
   - onChatMessageReceived -> ChatMessageReceived
   - onCustomMessageReceived -> CustomMessageReceived
@@ -168,6 +180,19 @@ The format is based on [Keep a Changelog] and this project adheres to
 - Meeting and signaling events lost when they arrived right after connecting, which could keep the
   call from starting
 - Meeting and signaling events arriving out of order
+- Layout maps whose spots set a fitting (`[x, y, width, height, "cover"]`) failing to decode, which
+  failed joining such meetings and dropped their `OptionsUpdated`
+- `leave` during a join that was still in progress leaving the meeting connected or the call and
+  camera running
+- `leave` closing the signaling socket before the call termination was sent, which kept the user
+  in the meeting until the server timed out
+- Participants whose user lookup failed or timed out never reported; they are looked up again
+  and reported with a late `UserJoined`
+- A slow user lookup holding up all other meeting events for up to 10 s; lookups for an event
+  give up after 2 s
+- Empty `UserJoined` and `UserLeft` when none of the participants could be looked up
+- Demo app
+  - Back from the QR scanner clearing the guest token
 ## [Released]
 ## [1.2.0] - 2025-03-24
 ### Added

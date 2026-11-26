@@ -15,3 +15,9 @@ internal fun <T> Flow<T>.collectIn(
         }
     }
 }
+
+/**
+ * The signaling ID of a message's sender. Messages sent through the API carry a legacy SIP ID
+ * instead, e.g. `623b195ec77b9700102f380c@integrations.visocon.com`.
+ */
+internal fun String.toSignalingId(): String = substringBefore('@')

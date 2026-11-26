@@ -71,6 +71,10 @@ internal abstract class WebSocketConnection(
                             for (message in outgoingMessages) {
                                 outgoing.send(Frame.Text(message))
                             }
+                            // The queue only ends here through disconnect(). Closing from this
+                            // coroutine puts the close behind everything that was queued; the
+                            // session drops whatever follows a close frame.
+                            outgoing.send(Frame.Close(CloseReason(CloseReason.Codes.GOING_AWAY, BYE)))
                         } catch (_: ClosedSendChannelException) {
                             // The session is closing; reported below.
                         }
@@ -108,14 +112,15 @@ internal abstract class WebSocketConnection(
         return outgoingMessages.trySend(message).isSuccess
     }
 
+    /**
+     * Messages sent before this are still delivered: an open connection is closed by its sender
+     * once the queue is drained, not from here.
+     */
     fun disconnect() {
         disconnected = true
         outgoingMessages.close()
-        val session = session
         if (session == null) {
             connectionScope.cancel()
-        } else {
-            session.outgoing.trySend(Frame.Close(CloseReason(CloseReason.Codes.GOING_AWAY, BYE)))
         }
     }
 

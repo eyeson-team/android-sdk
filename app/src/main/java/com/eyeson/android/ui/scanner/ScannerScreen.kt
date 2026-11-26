@@ -40,13 +40,17 @@ import timber.log.Timber
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScannerScreen(modifier: Modifier = Modifier, onBack: (String) -> Unit = {}) {
+fun ScannerScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit = {},
+    onGuestTokenScanned: (String) -> Unit = {},
+) {
     Scaffold(
         modifier = modifier.safeDrawingPadding(),
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { onBack("") }) {
+                    IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             stringResource(id = R.string.label_go_back),
@@ -60,7 +64,7 @@ fun ScannerScreen(modifier: Modifier = Modifier, onBack: (String) -> Unit = {}) 
     ) { padding ->
         val scannerView = rememberCodeScannerViewWithLifecycle(decodeCallback = {
             Timber.d("DecodeCallback: result $it")
-            onBack(extractGuestToken(it))
+            onGuestTokenScanned(extractGuestToken(it))
         })
 
         AndroidView(factory = { scannerView }, modifier = Modifier.padding(padding))

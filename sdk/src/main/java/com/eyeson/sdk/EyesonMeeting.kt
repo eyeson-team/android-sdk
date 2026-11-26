@@ -25,6 +25,7 @@ import com.eyeson.sdk.events.ChatMessageReceived
 import com.eyeson.sdk.events.ConnectionStatisticUpdated
 import com.eyeson.sdk.events.CustomMessageReceived
 import com.eyeson.sdk.events.EyesonEvent
+import com.eyeson.sdk.events.LayoutUpdated
 import com.eyeson.sdk.events.MediaPlayback
 import com.eyeson.sdk.events.MediaPlaybackResponse
 import com.eyeson.sdk.events.MediaPlaybackStarted
@@ -43,20 +44,21 @@ import com.eyeson.sdk.events.PresentationUpdated
 import com.eyeson.sdk.events.RecordingUpdated
 import com.eyeson.sdk.events.SnapshotUpdated
 import com.eyeson.sdk.events.StreamingModeChanged
-import com.eyeson.sdk.events.UserJoined
-import com.eyeson.sdk.events.UserLeft
-import com.eyeson.sdk.events.UserListUpdated
-import com.eyeson.sdk.events.VideoSourceUpdated
 import com.eyeson.sdk.events.VoiceActivityChanged
 import com.eyeson.sdk.exceptions.internal.FaultyInfoException
 import com.eyeson.sdk.model.api.MeetingDto
+import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.LayoutResponse
+import com.eyeson.sdk.model.local.api.LayoutUpdate
 import com.eyeson.sdk.model.local.api.MeetingInfo
 import com.eyeson.sdk.model.local.api.MeetingInfoInitial
+import com.eyeson.sdk.model.local.api.MeetingOptions
 import com.eyeson.sdk.model.local.api.PermalinkMeetingInfo
 import com.eyeson.sdk.model.local.api.Playback
 import com.eyeson.sdk.model.local.api.PlaybackInitial
 import com.eyeson.sdk.model.local.api.Recording
 import com.eyeson.sdk.model.local.api.UserInfo
+import com.eyeson.sdk.model.local.api.toLayoutUpdate
 import com.eyeson.sdk.model.local.base.LocalBaseCommand
 import com.eyeson.sdk.model.local.call.CameraClosedLocal
 import com.eyeson.sdk.model.local.call.CameraDisconnectedLocal
@@ -106,21 +108,24 @@ import com.eyeson.sdk.options.ScreenShareOptions
 import com.eyeson.sdk.options.SdkOptions
 import com.eyeson.sdk.options.VideoOptions
 import com.eyeson.sdk.options.VideoResolution
+import com.eyeson.sdk.participants.Participants
 import com.eyeson.sdk.utils.Logger
 import com.eyeson.sdk.utils.collectIn
 import com.eyeson.sdk.webrtc.EyesonEglBase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.webrtc.EglBase
 import org.webrtc.SessionDescription
 import org.webrtc.VideoSink
@@ -180,11 +185,17 @@ public class EyesonMeeting(
 
     private val eyesonMeetingScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    // Guards setting up and tearing down a meeting's connections, see leave().
+    private val sessionLock = Any()
+
+    @Volatile
     private var webSocketCommunicator: WebSocketCommunicator? = null
     private val restCommunicator by lazy { RestCommunicator(sdkOptions.apiUrl) }
 
+    @Volatile
     private var callLogic: CallLogic? = null
 
+    @Volatile
     private var meeting: MeetingDto? = null
     private val joined = AtomicBoolean(false)
     private val eventsEnabled = AtomicBoolean(true)
@@ -192,12 +203,18 @@ public class EyesonMeeting(
     private var videoOnStart = true
     private var mediaOptions: MediaOptions? = null
 
-    // Every access to userInMeeting holds userListMutex, including the REST lookups that fill it:
-    // a Mutex, unlike a single-threaded dispatcher, stays held across their suspension, so two
-    // handlers never fetch the same user twice or emit their events out of order. It is not
-    // reentrant, which is why fetchUserInfo() expects the caller to hold it.
-    private val userInMeeting = mutableMapOf<String, UserInfo>()
-    private val userListMutex = Mutex()
+    // Reads meeting on each lookup, as ReconnectSignaling replaces it.
+    private val participants = Participants(
+        scope = eyesonMeetingScope,
+        lookup = { signalingId ->
+            meeting?.accessKey?.let { restCommunicator.getUserInfo(it, signalingId)?.user }
+        },
+        emit = ::emitEyesonEvent,
+    )
+
+    // The layout last announced with LayoutUpdated, so that options updates which leave it as it
+    // is. Don't announce it again.
+    private var layoutUpdate: LayoutUpdate? = null
 
     init {
         sdkOptions.eglBase?.let { EyesonEglBase.provide(it) }
@@ -297,7 +314,8 @@ public class EyesonMeeting(
 
         /**
          * The meeting is being joined. The outcome arrives on [events]: [MeetingJoining] followed
-         * by [MeetingJoined], or [MeetingJoinFailed].
+         * by [MeetingJoined], or [MeetingJoinFailed] or [MeetingTerminated] if the join ends
+         * before that, see [MeetingJoining].
          */
         public data object Joining : JoinResult
 
@@ -531,7 +549,8 @@ public class EyesonMeeting(
         }
 
         eyesonMeetingScope.launch {
-            userListMutex.withLock { userInMeeting.clear() }
+            participants.reset()
+            layoutUpdate = null
 
             val meetingInfo = try {
                 meetingInfoRequest()
@@ -552,8 +571,6 @@ public class EyesonMeeting(
                     }
                 }
             }
-            meeting = meetingInfo
-
             val meetingInfoInitial = MeetingInfoInitial(
                 accessKey = meetingInfo.accessKey,
                 id = meetingInfo.room.id,
@@ -580,20 +597,31 @@ public class EyesonMeeting(
                 }
             )
 
-            emitEyesonEvent(MeetingJoining(meetingInfoInitial))
+            // Nothing suspends between the request and here, so a leave() in the meantime has
+            // cancelled this coroutine without stopping it. Checking under the lock leave() holds
+            // keeps a meeting that was already left from being connected to after all.
+            synchronized(sessionLock) {
+                if (!isActive) {
+                    return@launch
+                }
+                meeting = meetingInfo
 
-            webSocketCommunicator = WebSocketCommunicator(meetingInfo).apply {
-                connect()
+                emitEyesonEvent(MeetingJoining(meetingInfoInitial))
+                emitLayoutUpdatedIfChanged(meetingInfoInitial.meetingOptions)
 
-                events.collectIn(eyesonMeetingScope) { command ->
-                    handleWebSocketEvents(
-                        command,
-                        frontCamera,
-                        local,
-                        remote,
-                        mediaOptions,
-                        effectiveScreenShareInfo
-                    )
+                webSocketCommunicator = WebSocketCommunicator(meetingInfo).apply {
+                    connect()
+
+                    events.collectIn(eyesonMeetingScope) { command ->
+                        handleWebSocketEvents(
+                            command,
+                            frontCamera,
+                            local,
+                            remote,
+                            mediaOptions,
+                            effectiveScreenShareInfo
+                        )
+                    }
                 }
             }
         }
@@ -683,6 +711,23 @@ public class EyesonMeeting(
         }
     }
 
+    /**
+     * Changes the layout of the meeting's video stream for all participants.
+     *
+     * Suspends until the API has answered. A layout that was set reaches every participant,
+     * including this one, as [LayoutUpdated] and as part of [OptionsUpdated].
+     * [com.eyeson.sdk.model.local.api.MeetingOptions.layoutAvailable] tells whether the meeting
+     * allows layout changes.
+     *
+     * @param layout The layout to apply.
+     * @return The API's answer. [LayoutResponse.UNSPECIFIED] if there is no meeting or the request
+     *         got no response.
+     */
+    public suspend fun setLayout(layout: Layout): LayoutResponse {
+        val accessKey = meeting?.accessKey ?: return LayoutResponse.UNSPECIFIED
+        return restCommunicator.setLayout(accessKey, layout).toLayoutResponse()
+    }
+
     private suspend fun handleWebSocketEvents(
         command: LocalBaseCommand,
         frontCamera: Boolean,
@@ -693,14 +738,14 @@ public class EyesonMeeting(
     ) {
         when (command) {
             is StartCallLocal -> {
-                meeting = command.meeting
                 startCall(
                     command.meeting,
                     frontCamera,
                     local,
                     remote,
                     mediaOptions,
-                    screenShareInfo
+                    screenShareInfo,
+                    currentCoroutineContext().job
                 )
             }
 
@@ -741,11 +786,17 @@ public class EyesonMeeting(
             }
 
             is ChatIncoming -> {
-                handleChatIncoming(meeting ?: return, command)
+                val user = messageSender(command.userId) ?: return
+                emitEyesonEvent(
+                    ChatMessageReceived(user = user, message = command.content, timestamp = command.timestamp)
+                )
             }
 
             is CustomMessageLocal -> {
-                handleCustomMessageIncoming(meeting ?: return, command)
+                val user = messageSender(command.userId) ?: return
+                emitEyesonEvent(
+                    CustomMessageReceived(user = user, message = command.content, timestamp = command.createdAt)
+                )
             }
 
             is MuteLocalAudioLocal -> {
@@ -762,31 +813,18 @@ public class EyesonMeeting(
             }
 
             is PlaybackUpdateLocal -> {
-                userListMutex.withLock {
-                    val infoNeededFor = command.playing.filterNot {
-                        it.replacementId != null && userInMeeting.containsKey(it.replacementId) || userInMeeting.values.any { userInfo -> userInfo.id == it.replacementId }
-                    }.mapNotNull {
-                        it.replacementId
-                    }
-
-                    if (infoNeededFor.isNotEmpty()) {
-                        fetchUserInfo(meeting ?: return@withLock, infoNeededFor)
-                    }
-
-                    val event = command.playing.map {
-                        val userInfo =
-                            userInMeeting.values.firstOrNull { userInfo -> userInfo.id == it.replacementId }
-                        Playback(
-                            url = it.url,
-                            name = it.name,
-                            playId = it.playId,
-                            replacedUser = userInfo,
-                            audio = it.audio,
-                            loopCount = it.loopCount
-                        )
-                    }
-                    emitEyesonEvent(MediaPlayback(event))
+                val replacedUsers = participants.resolve(command.playing.mapNotNull { it.replacementId })
+                val event = command.playing.map {
+                    Playback(
+                        url = it.url,
+                        name = it.name,
+                        playId = it.playId,
+                        replacedUser = it.replacementId?.let(replacedUsers::get),
+                        audio = it.audio,
+                        loopCount = it.loopCount
+                    )
                 }
+                emitEyesonEvent(MediaPlayback(event))
             }
 
             is BroadcastUpdateLocal -> {
@@ -833,68 +871,12 @@ public class EyesonMeeting(
             }
 
             is MemberListUpdate -> {
-                userListMutex.withLock {
-                    val infoNeededFor = command.added.filterNot {
-                        userInMeeting.containsKey(it)
-                    }
-
-                    if (infoNeededFor.isNotEmpty()) {
-                        fetchUserInfo(meeting ?: return@withLock, infoNeededFor)
-
-                    }
-
-                    if (command.added.isNotEmpty()) {
-                        emitEyesonEvent(
-                            UserJoined(
-                                userInMeeting.filter { command.added.contains(it.key) }.values.toSet()
-                                    .toList()
-                            )
-                        )
-                    }
-
-                    if (command.deleted.isNotEmpty()) {
-                        emitEyesonEvent(
-                            UserLeft(userInMeeting.filter { command.deleted.contains(it.key) }
-                                .values.toSet().toList()))
-                    }
-
-                    command.deleted.forEach {
-                        userInMeeting.remove(it)
-                    }
-                    emitEyesonEvent(
-                        UserListUpdated(
-                            userInMeeting.values.toSet().toList(),
-                            command.mediaPlayIds
-                        )
-                    )
-                }
+                participants.onMemberListUpdate(command.added, command.deleted)
             }
 
             is SourceUpdate -> {
-                userListMutex.withLock {
-                    val infoNeeded = command.sources.filterNot {
-                        userInMeeting.containsKey(it) || it.contains(VIDEO_PLAYBACK_PREFIX)
-                    }
-                    if (infoNeeded.isNotEmpty()) {
-                        fetchUserInfo(meeting ?: return@withLock, infoNeeded)
-                    }
-
-                    val videoSourceIds =
-                        command.sources.slice(command.videSources.filter { it >= 0 })
-
-                    emitEyesonEvent(
-                        VideoSourceUpdated(
-                            userInMeeting.filter {
-                                videoSourceIds.contains(it.key)
-                            }.values.toSet().toList(),
-                            if (command.desktopStreamingId == null || command.desktopStreamingId == -1) {
-                                null
-                            } else {
-                                userInMeeting[command.sources[command.desktopStreamingId]]
-                            }
-                        )
-                    )
-                }
+                val users = participants.resolve(command.participantIds)
+                emitEyesonEvent(command.toVideoSourceUpdated(users))
             }
 
             is RecordingStatusUpdate -> {
@@ -911,11 +893,12 @@ public class EyesonMeeting(
 
             is OptionsUpdateLocal -> {
                 emitEyesonEvent(OptionsUpdated(command.meetingOptions))
+                emitLayoutUpdatedIfChanged(command.meetingOptions)
             }
         }
     }
 
-    private fun terminateCallWithError() {
+    private suspend fun terminateCallWithError() {
         leaveAndEmit(MeetingTerminated(CallTerminationReason.ERROR))
     }
 
@@ -931,25 +914,30 @@ public class EyesonMeeting(
      * through [updateVideoOptions] and [updateScreenShareOptions] are kept for the next meeting.
      */
     public fun leave() {
-        // Stops event delivery for everything that races with the teardown below. Terminal events
-        // are emitted by leaveAndEmit() once this returns and bypass the gate, so none of them is
-        // swallowed.
-        eventsEnabled.set(false)
+        // The lock is shared with the two places a join sets up its connections, so a join that is
+        // still in progress either finished such a step before this runs, and is torn down here,
+        // or sees itself cancelled afterwards and stops.
+        synchronized(sessionLock) {
+            // Stops event delivery for everything that races with the teardown below. Terminal
+            // events are emitted by leaveAndEmit() once this returns and bypass the gate, so none
+            // of them is swallowed.
+            eventsEnabled.set(false)
 
-        // Only the children are canceled: the scope itself has to stay usable for a subsequent
-        // join. User lookups are children of whoever started them and are canceled along with
-        // them.
-        eyesonMeetingScope.coroutineContext.cancelChildren()
+            // Only the children are canceled: the scope itself has to stay usable for a subsequent
+            // join. User lookups are children of whoever started them and are canceled along with
+            // them.
+            eyesonMeetingScope.coroutineContext.cancelChildren()
 
-        webSocketCommunicator?.terminateCall()
-        webSocketCommunicator = null
+            webSocketCommunicator?.terminateCall()
+            webSocketCommunicator = null
 
-        callLogic?.disconnectCall()
-        callLogic = null
+            callLogic?.disconnectCall()
+            callLogic = null
 
-        meeting = null
-        mediaOptions = null
-        joined.set(false)
+            meeting = null
+            mediaOptions = null
+            joined.set(false)
+        }
     }
 
     /**
@@ -971,31 +959,16 @@ public class EyesonMeeting(
             }
         }
 
-        val playbacks = userListMutex.withLock {
-            val infoNeededFor = meetingInfo.playbacks.filterNot { playback ->
-                playback.replacementId != null && userInMeeting.containsKey(playback.replacementId)
-                        || userInMeeting.values.any { userInfo -> userInfo.id == playback.replacementId }
-            }.mapNotNull { playback ->
-                playback.replacementId
-            }
-
-            if (infoNeededFor.isNotEmpty()) {
-                fetchUserInfo(meetingInfo, infoNeededFor)
-            }
-
-            meetingInfo.playbacks.map {
-                val userInfo =
-                    userInMeeting.values.firstOrNull { userInfo -> userInfo.id == it.replacementId }
-
-                Playback(
-                    url = it.url,
-                    name = it.name,
-                    playId = it.playId,
-                    replacedUser = userInfo,
-                    audio = it.audio ?: false,
-                    loopCount = it.loopCount ?: 0
-                )
-            }
+        val replacedUsers = participants.resolve(meetingInfo.playbacks.mapNotNull { it.replacementId })
+        val playbacks = meetingInfo.playbacks.map {
+            Playback(
+                url = it.url,
+                name = it.name,
+                playId = it.playId,
+                replacedUser = it.replacementId?.let(replacedUsers::get),
+                audio = it.audio ?: false,
+                loopCount = it.loopCount ?: 0
+            )
         }
 
         return MeetingInfo(
@@ -1076,7 +1049,8 @@ public class EyesonMeeting(
      * Switches to the next camera of the device.
      *
      * The result arrives as [CameraSwitchDone] or [CameraSwitchError]. Does nothing, and emits
-     * nothing, if no call is running, the meeting does not send video, or the screen is shared.
+     * nothing, if no call is running, the meeting does not send video, the local video is off, or
+     * the screen is shared.
      */
     public fun switchCamera() {
         callLogic?.switchCamera()
@@ -1086,7 +1060,8 @@ public class EyesonMeeting(
      * Switches to a specific camera.
      *
      * The result arrives as [CameraSwitchDone] or [CameraSwitchError]. Does nothing, and emits
-     * nothing, if no call is running, the meeting does not send video, or the screen is shared.
+     * nothing, if no call is running, the meeting does not send video, the local video is off, or
+     * the screen is shared.
      *
      * @param cameraId A camera ID from [CameraManager.getCameraIdList].
      */
@@ -1203,12 +1178,7 @@ public class EyesonMeeting(
         loopCount: Int = 0,
     ) {
         eyesonMeetingScope.launch {
-            val replacementId =
-                userListMutex.withLock {
-                    userInMeeting.filterValues {
-                        it.id == replacedUser?.id
-                    }.keys.firstOrNull()
-                }
+            val replacementId = replacedUser?.let { participants.signalingIdOf(it) }
 
             val response = restCommunicator.videoPlayback(
                 meeting?.accessKey ?: return@launch,
@@ -1304,8 +1274,9 @@ public class EyesonMeeting(
         remote: VideoSink?,
         mediaOptions: MediaOptions,
         screenShareInfo: ScreenShareInfo?,
+        session: Job,
     ) {
-        callLogic = CallLogic(
+        val newCallLogic = CallLogic(
             meeting = meeting,
             context = application,
             audioOptions = audioOptions,
@@ -1324,13 +1295,29 @@ public class EyesonMeeting(
                 screenShareInfo?.notificationId,
                 screenShareInfo?.notification
             )
+        }
 
-            events.collectIn(eyesonMeetingScope) { command ->
-                if (command !is ConnectionStatisticLocal) {
-                    Logger.d("got Event: $command")
+        // Setting up the call takes a while and does not suspend. A leave() during it found no
+        // call to disconnect, so the call must not outlive it: [session] is the coroutine that
+        // leave() cancelled.
+        val adopted = synchronized(sessionLock) {
+            val active = session.isActive
+            if (active) {
+                this.meeting = meeting
+                callLogic = newCallLogic
+
+                newCallLogic.events.collectIn(eyesonMeetingScope) { command ->
+                    if (command !is ConnectionStatisticLocal) {
+                        Logger.d("got Event: $command")
+                    }
+                    handleCallEvents(command)
                 }
-                handleCallEvents(command, meeting)
             }
+            active
+        }
+
+        if (!adopted) {
+            newCallLogic.disconnectCall()
         }
     }
 
@@ -1343,27 +1330,15 @@ public class EyesonMeeting(
         webSocketCommunicator?.resumeCall(CallResume(callId, sdp))
     }
 
-    private suspend fun handleCallEvents(
-        command: LocalBaseCommand,
-        meeting: MeetingDto,
-    ) {
+    private suspend fun handleCallEvents(command: LocalBaseCommand) {
         when (command) {
             is CallStart -> {
                 webSocketCommunicator?.startCall(command, videoOnStart, BuildConfig.SDK_VERSION)
             }
 
             is VoiceActivity -> {
-                userListMutex.withLock {
-                    if (!userInMeeting.containsKey(command.userId)) {
-                        fetchUserInfo(meeting, listOf(command.userId))
-                    }
-                    emitEyesonEvent(
-                        VoiceActivityChanged(
-                            user = userInMeeting[command.userId] ?: return@withLock,
-                            active = command.on
-                        )
-                    )
-                }
+                val user = participants.resolve(command.userId) ?: return
+                emitEyesonEvent(VoiceActivityChanged(user, command.on))
             }
 
             is CallTerminated -> {
@@ -1413,65 +1388,21 @@ public class EyesonMeeting(
         }
     }
 
-    /**
-     * Caller must hold [userListMutex]. Users whose lookup fails are left out, so the event that
-     * needed them skips or omits them instead of tearing down the collector it runs in.
-     */
-    private suspend fun fetchUserInfo(
-        meeting: MeetingDto,
-        userIds: List<String>,
-    ) {
-        restCommunicator.getUserInfo(meeting.accessKey, userIds)
-            .forEach {
-                userInMeeting[it.signalingId] = it.user
-            }
-    }
-
-    private suspend fun handleChatIncoming(meeting: MeetingDto, chat: ChatIncoming) {
-        userListMutex.withLock {
-            val id = fetchUserInfoBasedOnLegacyId(chat.userId, meeting)
-            emitEyesonEvent(
-                ChatMessageReceived(
-                    user = userInMeeting[id] ?: return@withLock,
-                    message = chat.content,
-                    timestamp = chat.timestamp
-                )
-            )
+    // Ignores the backoff, as the message is dropped if its sender can't be found.
+    private suspend fun messageSender(signalingId: String): UserInfo? {
+        val user = participants.resolve(signalingId, ignoreBackoff = true)
+        if (user == null) {
+            Logger.w("Message from $signalingId dropped: its sender could not be looked up")
         }
-    }
-
-    private suspend fun handleCustomMessageIncoming(
-        meeting: MeetingDto,
-        message: CustomMessageLocal,
-    ) {
-        userListMutex.withLock {
-            val id = fetchUserInfoBasedOnLegacyId(message.userId, meeting)
-            emitEyesonEvent(
-                CustomMessageReceived(
-                    user = userInMeeting[id] ?: return@withLock,
-                    message = message.content,
-                    timestamp = message.createdAt
-                )
-            )
-        }
-    }
-
-    private suspend fun fetchUserInfoBasedOnLegacyId(userId: String, meeting: MeetingDto): String {
-        // NOTE: Chat messages from COM- API contain legacy (SIP) user ids
-        // e.g. 623b195ec77b9700102f380c@integrations.visocon.com
-        var id = userId
-        if (id.contains("@")) {
-            id = id.substring(0, id.indexOf("@"))
-        }
-        if (!userInMeeting.containsKey(id)) {
-            fetchUserInfo(meeting, listOf(id))
-        }
-        return id
+        return user
     }
 
     // A null status code means the request got no response, see RestCommunicator.
     private fun Int?.toPresentationResponse(): PresentationResponse =
         this?.let { PresentationResponse.fromResponseCode(it) } ?: PresentationResponse.UNSPECIFIED
+
+    private fun Int?.toLayoutResponse(): LayoutResponse =
+        this?.let { LayoutResponse.fromResponseCode(it) } ?: LayoutResponse.UNSPECIFIED
 
     private fun Int?.toMediaPlaybackResponse(): MediaPlaybackResponse =
         this?.let { MediaPlaybackResponse.fromResponseCode(it) }
@@ -1503,6 +1434,15 @@ public class EyesonMeeting(
         _events.tryEmit(event)
     }
 
+    private fun emitLayoutUpdatedIfChanged(meetingOptions: MeetingOptions) {
+        val update = meetingOptions.toLayoutUpdate()
+        if (update == layoutUpdate) {
+            return
+        }
+        layoutUpdate = update
+        emitEyesonEvent(LayoutUpdated(update))
+    }
+
     /**
      * Ends the meeting, then announces that it ended.
      *
@@ -1513,16 +1453,26 @@ public class EyesonMeeting(
      * The event bypasses the gate [leave] just closed — it belongs to the meeting that ended, not
      * to the silence after it. Emitting does not suspend, so it also survives the coroutine
      * [leave] has just cancelled to get here.
+     *
+     * Does nothing if the calling coroutine was cancelled, i.e. its meeting was already left: the
+     * app's own [leave] may have run between the decision to terminate and here, and a join may
+     * even have followed it, which a stale teardown would otherwise kill. Checked under the lock
+     * [leave] holds, so it can't run in between. The lock is reentrant, so [leave] can take it
+     * again.
      */
-    private fun leaveAndEmit(event: EyesonEvent) {
-        leave()
-        // Never fails: _events is configured with BufferOverflow.DROP_OLDEST.
-        _events.tryEmit(event)
+    private suspend fun leaveAndEmit(event: EyesonEvent) {
+        val session = currentCoroutineContext()
+        synchronized(sessionLock) {
+            if (!session.isActive) {
+                return
+            }
+            leave()
+            // Never fails: _events is configured with BufferOverflow.DROP_OLDEST.
+            _events.tryEmit(event)
+        }
     }
 
     public companion object {
-        internal const val VIDEO_PLAYBACK_PREFIX = "media-"
-
         /**
          * Share group handle of the EGL context the SDK renders and encodes with.
          *

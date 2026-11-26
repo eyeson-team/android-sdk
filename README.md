@@ -182,3 +182,51 @@ A listen-only participant sends nothing and needs neither CAMERA nor RECORD_AUDI
 ```kotlin
 mediaOptions = MediaOptions(sendAudio = false, sendVideo = false)
 ```
+
+### Layout
+`setLayout` changes the layout of the meeting's video stream for everyone. It suspends until the API
+has answered and returns that answer. `LayoutUpdate.available` tells whether the meeting allows
+layout changes.
+```kotlin
+lifecycleScope.launch {
+    val response = eyesonMeeting.setLayout(Layout(name = LayoutName.FOUR.apiName))
+    if (!response.isSuccessful()) {
+        Log.w(TAG, "layout not set: $response")
+    }
+}
+```
+`Layout()` goes back to the automatic layout, which switches between predefined layouts as
+participants join and leave.
+`LayoutMode.CUSTOM` keeps participants where they are put. It needs a `name` or a `map`, and one
+`users` entry per spot: a participant's `UserInfo.id`, or `""` to leave the spot empty. A `map`
+places the spots in pixels of the 1280x720 (widescreen) or 1280x960 stream; with a map, `name` can
+be anything and is reported back as `LayoutUpdate.name`.
+```kotlin
+eyesonMeeting.setLayout(
+    Layout(
+        mode = LayoutMode.CUSTOM,
+        name = "side-by-side",
+        map = listOf(
+            MeetingOptions.LayoutMapEntry(0, 0, 640, 720, LayoutFitting.COVER),
+            MeetingOptions.LayoutMapEntry(640, 0, 640, 720, LayoutFitting.CONTAIN)
+        ),
+        users = listOf(presenter.id, "")
+    )
+)
+```
+Properties left at `null` are not sent, so the API's defaults apply. All options are described in
+the [layout reference](https://docs.eyeson.com/docs/rest/references/layout).
+
+`LayoutUpdated` reports the active layout: once right after `MeetingJoining`, then whenever it
+changes, no matter who changed it. Its `LayoutUpdate` is the layout part of the meeting's options,
+which `OptionsUpdated` still carries in full.
+```kotlin
+is LayoutUpdated -> Log.d(TAG, "layout ${event.layoutUpdate.name}: ${event.layoutUpdate.users}")
+```
+`LayoutUpdate.map` is empty for a predefined layout; `LayoutName` knows its spots, in the order of
+`users`. A layout may exist only for widescreen or only for 4:3, in which case `map` returns `null`
+for the other.
+```kotlin
+val update = event.layoutUpdate
+val spots = LayoutName.fromApiName(update.name)?.map(eyesonMeeting.isWidescreen()) ?: update.map
+```

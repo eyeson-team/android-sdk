@@ -1,9 +1,14 @@
 package com.eyeson.sdk.model.api
 
 
+import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.MeetingOptions
+import com.eyeson.sdk.serializer.LayoutMapOrNullSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 
 @Serializable
 internal data class MeetingOptionsDto(
@@ -22,7 +27,8 @@ internal data class MeetingOptionsDto(
     @SerialName("layout_available")
     val layoutAvailable: Boolean,
     @SerialName("layout_map")
-    val layoutMap: List<List<Int>>?,
+    @Serializable(with = LayoutMapOrNullSerializer::class)
+    val layoutMap: List<List<JsonPrimitive>>?,
     @SerialName("layout_name")
     val layoutName: String?,
     @SerialName("layout_users")
@@ -54,16 +60,7 @@ internal data class MeetingOptionsDto(
         kickAvailable = kickAvailable,
         layout = layout,
         layoutAvailable = layoutAvailable,
-        layoutMap = layoutMap?.filter {
-            it.size == 4
-        }?.map {
-            MeetingOptions.LayoutMapEntry(
-                x = it[0],
-                y = it[1],
-                width = it[2],
-                height = it[3]
-            )
-        } ?: emptyList(),
+        layoutMap = layoutMap?.mapNotNull { it.toLayoutMapEntry() } ?: emptyList(),
         layoutName = layoutName,
         layoutUsers = layoutUsers ?: emptyList(),
         lockAvailable = lockAvailable,
@@ -75,6 +72,21 @@ internal data class MeetingOptionsDto(
         suggestGuestNames = suggestGuestNames,
         voiceActivation = voiceActivation,
         widescreen = widescreen
+    )
+}
+
+// [x, y, width, height] plus an optional fitting; anything else isn't a complete spot.
+private fun List<JsonPrimitive>.toLayoutMapEntry(): MeetingOptions.LayoutMapEntry? {
+    if (size !in 4..5) {
+        return null
+    }
+    val (x, y, width, height) = take(4).map { it.intOrNull ?: return null }
+    return MeetingOptions.LayoutMapEntry(
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        fitting = LayoutFitting.fromApiValue(getOrNull(4)?.contentOrNull)
     )
 }
 

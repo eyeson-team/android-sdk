@@ -63,6 +63,7 @@ fun MeetingSettings(
     showAudioSettings: () -> Unit,
     showVideoSettings: () -> Unit,
     showScreenShareSettings: () -> Unit,
+    showLayoutSettings: () -> Unit,
     showEventLog: () -> Unit,
     modifier: Modifier = Modifier,
     @FloatRange(from = 0.0, to = 1.0) horizontalContentRatio: Float = 1.0f,
@@ -144,6 +145,11 @@ fun MeetingSettings(
                         onClick = showVideoSettings
                     )
                 }
+                SettingsTextButton(
+                    title = stringResource(id = R.string.layout),
+                    buttonText = stringResource(id = R.string.change),
+                    onClick = showLayoutSettings
+                )
                 SettingsTextButton(
                     title = stringResource(id = R.string.show_event_log),
                     buttonText = stringResource(id = R.string.show),

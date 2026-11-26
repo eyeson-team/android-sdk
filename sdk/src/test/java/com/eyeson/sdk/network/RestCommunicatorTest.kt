@@ -3,12 +3,17 @@ package com.eyeson.sdk.network
 import android.os.Build
 import com.eyeson.sdk.BuildConfig
 import com.eyeson.sdk.exceptions.internal.FaultyInfoException
+import com.eyeson.sdk.model.local.api.AudioInsert
+import com.eyeson.sdk.model.local.api.AudioInsertPosition
+import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.LayoutFitting
+import com.eyeson.sdk.model.local.api.LayoutMode
+import com.eyeson.sdk.model.local.api.MeetingOptions
 import com.eyeson.sdk.utils.TestLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -111,6 +116,26 @@ class RestCommunicatorTest {
         assertEquals("snapshot-1", snapshot.id)
         assertEquals(Instant.parse("2025-03-19T12:45:05.275Z").toEpochMilli(), snapshot.createdAt.time)
         assertEquals("user-1", snapshot.creator.id)
+    }
+
+    @Test
+    fun meetingWithFittingsInTheLayoutMapParses() = runTest {
+        // Such a map used to fail the whole meeting.
+        val meetingJson = fixture("meeting.json").replacing(
+            "\"layout_map\": null",
+            """"layout_map": [[0, 0, 640, 720, "contain"], [640, 0, 640, 720]]"""
+        )
+        server.enqueue(jsonResponse(body = meetingJson))
+
+        val meeting = communicator.getMeetingInfo("test-access-key")
+
+        assertEquals(
+            listOf(
+                MeetingOptions.LayoutMapEntry(0, 0, 640, 720, LayoutFitting.CONTAIN),
+                MeetingOptions.LayoutMapEntry(640, 0, 640, 720),
+            ),
+            meeting.options.toLocal().layoutMap
+        )
     }
 
     @Test
@@ -393,6 +418,75 @@ class RestCommunicatorTest {
     }
 
     @Test
+    fun setLayoutPostsAllFields() = runTest {
+        server.enqueue(MockResponse(code = 200))
+
+        val code = communicator.setLayout(
+            accessKey = "test-access-key",
+            layout = Layout(
+                mode = LayoutMode.CUSTOM,
+                name = "custom-map",
+                map = listOf(
+                    MeetingOptions.LayoutMapEntry(0, 0, 640, 720, LayoutFitting.COVER),
+                    MeetingOptions.LayoutMapEntry(640, 0, 640, 720),
+                ),
+                users = listOf("user-1", "", "user-2"),
+                showNames = false,
+                voiceActivation = true,
+                audioInsert = AudioInsert.AUDIO_ONLY,
+                audioInsertPosition = AudioInsertPosition(x = 20, y = 670),
+            )
+        )
+
+        val request = takeRequest()
+        assertEquals(200, code)
+        assertEquals("POST", request.method)
+        assertEquals("/rooms/test-access-key/layout", request.target)
+        assertFormContentType(request)
+        assertEquals(
+            listOf(
+                "layout" to "custom",
+                "name" to "custom-map",
+                // A spot without a fitting leaves it out.
+                "map" to """[[0,0,640,720,"cover"],[640,0,640,720]]""",
+                "users[]" to "user-1",
+                "users[]" to "",
+                "users[]" to "user-2",
+                "show_names" to "false",
+                "voice_activation" to "true",
+                "audio_insert" to "audio_only",
+                "audio_insert_position[x]" to "20",
+                "audio_insert_position[y]" to "670",
+            ),
+            request.formFieldList()
+        )
+    }
+
+    @Test
+    fun setLayoutSendsOnlyTheModeByDefault() = runTest {
+        server.enqueue(MockResponse(code = 200))
+
+        assertEquals(200, communicator.setLayout("test-access-key", Layout()))
+
+        assertEquals(listOf("layout" to "auto"), takeRequest().formFieldList())
+    }
+
+    @Test
+    fun setLayoutOmitsEmptyLists() = runTest {
+        server.enqueue(MockResponse(code = 200))
+
+        communicator.setLayout(
+            "test-access-key",
+            Layout(mode = LayoutMode.CUSTOM, name = "two", map = emptyList(), users = emptyList())
+        )
+
+        assertEquals(
+            listOf("layout" to "custom", "name" to "two"),
+            takeRequest().formFieldList()
+        )
+    }
+
+    @Test
     fun getUserInfoGetsUserAndKeepsSignalingId() = runTest {
         server.enqueue(jsonResponse(body = fixture("user.json")))
 
@@ -416,21 +510,6 @@ class RestCommunicatorTest {
 
         assertNull(communicator.getUserInfo("test-access-key", "signaling-2"))
         assertNull(communicator.getUserInfo("test-access-key", "signaling-2"))
-    }
-
-    @Test
-    fun getUserInfoBatchSkipsFailedLookupsAndKeepsOrder() = runTest {
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse =
-                when (request.target.substringAfterLast('/')) {
-                    "missing" -> MockResponse(code = 404)
-                    else -> jsonResponse(body = fixture("user.json"))
-                }
-        }
-
-        val users = communicator.getUserInfo("test-access-key", listOf("first", "missing", "last"))
-
-        assertEquals(listOf("first", "last"), users.map { it.signalingId })
     }
 
     @Test
@@ -470,11 +549,14 @@ class RestCommunicatorTest {
         )
     }
 
-    private fun RecordedRequest.formFields(): Map<String, String> =
+    private fun RecordedRequest.formFields(): Map<String, String> = formFieldList().toMap()
+
+    // Keeps repeated fields like users[] and the order they were sent in.
+    private fun RecordedRequest.formFieldList(): List<Pair<String, String>> =
         body?.utf8().orEmpty()
             .split('&')
             .filter { it.isNotEmpty() }
-            .associate {
+            .map {
                 val (name, value) = it.split('=', limit = 2)
                 URLDecoder.decode(name, "UTF-8") to URLDecoder.decode(value, "UTF-8")
             }
