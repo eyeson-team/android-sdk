@@ -168,6 +168,10 @@ The format is based on [Keep a Changelog] and this project adheres to
 - Meeting and signaling events lost when they arrived right after connecting, which could keep the
   call from starting
 - Meeting and signaling events arriving out of order
+- Call events arriving out of order (camera, voice activity, `MeetingJoined`, `MeetingTerminated`,
+  `ConnectionStatisticUpdated`), and lost when emitted before the call started collecting them
+- `ConnectionStatistic` `*Delta` values reporting the previous total when a counter went down,
+  e.g. `packetsLost` or after renegotiation; they are now `0`
 ## [Released]
 ## [1.2.0] - 2025-03-24
 ### Added
