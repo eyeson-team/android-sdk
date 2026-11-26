@@ -38,13 +38,9 @@ import com.eyeson.sdk.utils.Logger
 import com.eyeson.sdk.utils.WebRTCUtils
 import com.eyeson.sdk.webrtc.PeerConnectionClient
 import com.eyeson.sdk.webrtc.PeerConnectionParameters
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.serialization.json.Json
 import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
@@ -71,10 +67,11 @@ internal class CallLogic(
     private val mediaOptions: MediaOptions,
     private val json: Json = NetworkModule.json,
 ) {
-    private val callLogicScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    private val _events = MutableSharedFlow<LocalBaseCommand>(0)
-    val events = _events.asSharedFlow()
+    // Events come from WebRTC, camera and data channel threads. A channel keeps them in the order
+    // they were emitted and buffers them until EyesonMeeting collects, which starts only after
+    // startCall(). Collect only once: each event goes to a single collector.
+    private val _events = Channel<LocalBaseCommand>(Channel.UNLIMITED)
+    val events: Flow<LocalBaseCommand> = _events.receiveAsFlow()
 
 
     private val sfuMode = AtomicBoolean(false)
@@ -328,9 +325,10 @@ internal class CallLogic(
 
         peerConnectionClient.close()
 
-        // A CallLogic is created per join and never reused. Cancelling the scope here stops
-        // pending emitEvent coroutines from outliving the call they belong to.
-        callLogicScope.cancel()
+        // A CallLogic is created per join and never reused. Cancelling the channel drops events
+        // that are still buffered, and those emitted later by the asynchronous close above, so
+        // none outlives the call it belongs to.
+        _events.cancel()
     }
 
     fun setLocalVideoTarget(target: VideoSink?) {
@@ -556,9 +554,7 @@ internal class CallLogic(
     }
 
     private fun emitEvent(event: LocalBaseCommand) {
-        callLogicScope.launch {
-            _events.emit(event)
-        }
+        _events.trySend(event)
     }
 
     companion object {

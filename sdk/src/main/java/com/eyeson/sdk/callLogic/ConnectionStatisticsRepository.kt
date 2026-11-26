@@ -119,13 +119,13 @@ internal class ConnectionStatisticsRepository {
         )
     }
 
+    // A cumulative counter that went down yields 0. packetsLost goes down when duplicate or late
+    // packets arrive, and every counter restarts when renegotiation replaces an RTP stream (new
+    // SSRC). Neither says how much happened since the previous report, and `current` could be a
+    // whole stream's total if two streams of a kind alternate in the report, so 0 under-reports
+    // at most one interval instead of over-reporting.
     private fun deltaTo(current: BigInteger, previous: BigInteger): Long {
-        val delta = if (current < previous) {
-            previous
-        } else {
-            current - previous
-        }
-        return delta.toLong()
+        return (current - previous).max(BigInteger.ZERO).toLong()
     }
 
     private fun deltaTo(current: Int, previous: Int): Long {
@@ -133,11 +133,7 @@ internal class ConnectionStatisticsRepository {
     }
 
     private fun deltaTo(current: Long, previous: Long): Long {
-        return if (current < previous) {
-            previous
-        } else {
-            current - previous
-        }
+        return (current - previous).coerceAtLeast(0L)
     }
 
 
