@@ -20,19 +20,12 @@ internal data class MemberListUpdateDto(
         @SerialName("call_id") val callId: String,
         @SerialName("add") val added: List<Add>,
         @SerialName("count") val count: Int,
-        @SerialName("del") val deleted: List<String>,
-        @SerialName("media") val media: List<Media>
+        @SerialName("del") val deleted: List<String>
     ) {
         @Serializable
         data class Add(
             @SerialName("cid") val userId: String,
             @SerialName("p") val platform: String
-        )
-
-        @Serializable
-        data class Media(
-            @SerialName("mid") val mediaId: String,
-            @SerialName("playid") val playId: String
         )
     }
 
@@ -40,8 +33,7 @@ internal data class MemberListUpdateDto(
         return MemberListUpdate(
             added = data.added.map { it.userId },
             deleted = data.deleted,
-            memberCountAfterUpdate = data.count,
-            mediaPlayIds = data.media.map { it.playId }
+            memberCountAfterUpdate = data.count
         )
     }
 }

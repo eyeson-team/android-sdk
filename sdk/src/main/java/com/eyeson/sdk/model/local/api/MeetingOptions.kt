@@ -21,7 +21,19 @@ public data class MeetingOptions(
     val voiceActivation: Boolean,
     val widescreen: Boolean,
 ) {
-    public data class LayoutMapEntry(val x: Int, val y: Int, val width: Int, val height: Int)
+    /**
+     * A spot of a custom layout map, in pixels of the stream.
+     *
+     * @property fitting `null` if the map doesn't state it, which the API treats as
+     *                   [LayoutFitting.COVER].
+     */
+    public data class LayoutMapEntry(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int,
+        val fitting: LayoutFitting? = null,
+    )
 }
 
 

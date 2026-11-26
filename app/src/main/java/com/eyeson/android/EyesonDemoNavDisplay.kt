@@ -119,12 +119,18 @@ fun EyesonDemoNavDisplay(
             entry<GuestQrScanner> {
                 val resultEventBus = LocalResultEventBus.current
 
-                ScannerScreen { guestToken ->
-                    coroutineScope.launch(Dispatchers.Main) {
-                        resultEventBus.sendResult(resultKey = SCANNED_GUEST_TOKEN, result = guestToken)
-                        backStack.goBack()
+                ScannerScreen(
+                    onBack = { backStack.goBack() },
+                    onGuestTokenScanned = { guestToken ->
+                        coroutineScope.launch(Dispatchers.Main) {
+                            resultEventBus.sendResult(
+                                resultKey = SCANNED_GUEST_TOKEN,
+                                result = guestToken
+                            )
+                            backStack.goBack()
+                        }
                     }
-                }
+                )
             }
 
             entry<StartSettings> {

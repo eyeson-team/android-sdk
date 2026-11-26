@@ -132,6 +132,7 @@ fun MeetingRout(
     val recordingActive by viewModel.recordingActive.collectAsStateWithLifecycle()
     val videoSettings by viewModel.videoSettings.collectAsStateWithLifecycle()
     val screenShareSettings by viewModel.screenShareSettings.collectAsStateWithLifecycle()
+    val layoutSettings by viewModel.layoutSettings.collectAsStateWithLifecycle()
 
     val window = context.findActivity().window
     val windowInsetsController =
@@ -355,6 +356,14 @@ fun MeetingRout(
         screenShareSettings = screenShareSettings,
         applyScreenShareOptions = { viewModel.applyScreenShareOptions() },
         resetScreenShareOptions = { viewModel.resetScreenShareOptions() },
+        layoutSettings = layoutSettings,
+        onLayoutSpotClick = { viewModel.onLayoutSpotClick(it) },
+        onLayoutParticipantClick = { viewModel.onLayoutParticipantClick(it) },
+        clearSelectedLayoutSpot = { viewModel.clearSelectedLayoutSpot() },
+        onLayoutFillAutomaticallyChange = { viewModel.setLayoutFillAutomatically(it) },
+        onLayoutShowNamesChange = { viewModel.setLayoutShowNames(it) },
+        onLayoutVoiceActivationChange = { viewModel.setLayoutVoiceActivation(it) },
+        applyLayout = { viewModel.applyLayout() },
         modifier = modifier,
 
         )
@@ -407,6 +416,14 @@ fun MeetingScreen(
     screenShareSettings: ScreenShareSettingsState,
     applyScreenShareOptions: () -> Unit,
     resetScreenShareOptions: () -> Unit,
+    layoutSettings: LayoutSettingsState,
+    onLayoutSpotClick: (Int) -> Unit,
+    onLayoutParticipantClick: (String) -> Unit,
+    clearSelectedLayoutSpot: () -> Unit,
+    onLayoutFillAutomaticallyChange: (Boolean) -> Unit,
+    onLayoutShowNamesChange: (Boolean) -> Unit,
+    onLayoutVoiceActivationChange: (Boolean) -> Unit,
+    applyLayout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
 
@@ -415,6 +432,16 @@ fun MeetingScreen(
 
 
     var whatIsOpen by rememberSaveable { mutableIntStateOf(0) }
+
+    // System back closes an open overlay like its own close button, instead of leaving the meeting.
+    BackHandler(enabled = open || chatOpen) {
+        if (chatOpen) {
+            chatOpen = false
+        } else {
+            open = false
+            whatIsOpen = SETTINGS_DEFAULT
+        }
+    }
     var videoUrl by rememberSaveable {
         mutableStateOf(DEMO_VIDEO_URL)
     }
@@ -709,6 +736,32 @@ fun MeetingScreen(
                 )
             }
 
+            SETTINGS_LAYOUT -> {
+                LayoutSettings(
+                    visible = open,
+                    onClose = {
+                        whatIsOpen = SETTINGS_DEFAULT
+                        open = false
+                    },
+                    state = layoutSettings,
+                    participants = userInMeeting,
+                    onSpotClick = onLayoutSpotClick,
+                    onParticipantClick = onLayoutParticipantClick,
+                    onClearSpot = clearSelectedLayoutSpot,
+                    onFillAutomaticallyChange = onLayoutFillAutomaticallyChange,
+                    onShowNamesChange = onLayoutShowNamesChange,
+                    onVoiceActivationChange = onLayoutVoiceActivationChange,
+                    apply = {
+                        applyLayout()
+                        whatIsOpen = SETTINGS_DEFAULT
+                        open = false
+                    },
+                    horizontalContentRatio = horizontal,
+                    verticalContentRatio = vertical,
+                    contentShape = overlayMenuShape,
+                )
+            }
+
             else -> {
                 MeetingSettings(
                     visible = open,
@@ -743,6 +796,9 @@ fun MeetingScreen(
                     },
                     showScreenShareSettings = {
                         whatIsOpen = SETTINGS_SCREEN_SHARE
+                    },
+                    showLayoutSettings = {
+                        whatIsOpen = SETTINGS_LAYOUT
                     },
                     showEventLog = { whatIsOpen = SETTINGS_EVENT_LOG },
                     horizontalContentRatio = horizontal,
@@ -1134,6 +1190,18 @@ fun SettingsScreenPreview() {
             ),
             applyScreenShareOptions = {/*NOOP*/ },
             resetScreenShareOptions = {/*NOOP*/ },
+            layoutSettings = LayoutSettingsState(
+                presets = SettingsRange(
+                    listOf(LayoutPreset(stringResource(id = R.string.layout_auto), null)), 0
+                ) {/*NOOP*/ },
+            ),
+            onLayoutSpotClick = {/*NOOP*/ },
+            onLayoutParticipantClick = {/*NOOP*/ },
+            clearSelectedLayoutSpot = {/*NOOP*/ },
+            onLayoutFillAutomaticallyChange = {/*NOOP*/ },
+            onLayoutShowNamesChange = {/*NOOP*/ },
+            onLayoutVoiceActivationChange = {/*NOOP*/ },
+            applyLayout = {/*NOOP*/ },
         )
     }
 }
@@ -1144,6 +1212,7 @@ private const val SETTINGS_EVENT_LOG = 2
 private const val SETTINGS_VIDEO_PLAYBACK = 3
 private const val SETTINGS_SCREEN_SHARE = 4
 private const val SETTINGS_VIDEO = 5
+private const val SETTINGS_LAYOUT = 6
 
 private const val SCREEN_SHARE_NOTIFICATION_ID = 42
 private const val SCREEN_SHARE_CHANNEL_ID = "7"

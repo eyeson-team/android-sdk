@@ -45,6 +45,7 @@ import com.eyeson.sdk.events.ChatMessageReceived
 import com.eyeson.sdk.events.ConnectionStatisticUpdated
 import com.eyeson.sdk.events.CustomMessageReceived
 import com.eyeson.sdk.events.EyesonEvent
+import com.eyeson.sdk.events.LayoutUpdated
 import com.eyeson.sdk.events.MediaPlayback
 import com.eyeson.sdk.events.MediaPlaybackResponse
 import com.eyeson.sdk.events.MediaPlaybackStarted
@@ -66,9 +67,15 @@ import com.eyeson.sdk.events.UserLeft
 import com.eyeson.sdk.events.UserListUpdated
 import com.eyeson.sdk.events.VideoSourceUpdated
 import com.eyeson.sdk.events.VoiceActivityChanged
+import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.LayoutFitting
+import com.eyeson.sdk.model.local.api.LayoutMode
+import com.eyeson.sdk.model.local.api.LayoutName
+import com.eyeson.sdk.model.local.api.LayoutUpdate
+import com.eyeson.sdk.model.local.api.MeetingOptions
 import com.eyeson.sdk.model.local.api.PermalinkMeetingInfo
-import com.eyeson.sdk.model.local.api.UserInfo
 import com.eyeson.sdk.model.local.api.Playback
+import com.eyeson.sdk.model.local.api.UserInfo
 import com.eyeson.sdk.options.MediaOptions
 import com.eyeson.sdk.options.Resolution16by9
 import com.eyeson.sdk.options.Resolution4by3
@@ -81,6 +88,7 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -127,6 +135,8 @@ class MeetingViewModel @AssistedInject constructor(
         EyesonMeeting(application = application)
     }
 
+    private var permalinkJoinJob: Job? = null
+
     init {
         viewModelScope.launch {
             eyesonMeeting.events.collectLatest {
@@ -148,6 +158,14 @@ class MeetingViewModel @AssistedInject constructor(
                 }
                 meetingState.value = MeetingState.Connecting
                 _recordingActive.value = event.meetingInfo.activeRecording != null
+                // LayoutUpdated follows directly, before isWidescreen() knows the answer.
+                setLayoutWidescreen(event.meetingInfo.meetingOptions.widescreen)
+                val playbacks = event.meetingInfo.playbacks.mapNotNull { playback ->
+                    // One that replaces a participant's video is shown in their spot.
+                    LayoutPlayback.of(playback.playId, playback.name)
+                        .takeIf { playback.replacementId == null }
+                }
+                _layoutSettings.update { it.withPlaybacks(playbacks) }
             }
 
             is MeetingJoined -> {
@@ -190,7 +208,10 @@ class MeetingViewModel @AssistedInject constructor(
             }
 
             is VideoSourceUpdated -> {
-                addEvent("VideoSourceUpdated: ${event.visibleUsers}; presenter ${event.presenter}")
+                addEvent(
+                    "VideoSourceUpdated: ${event.visibleUsers}; " +
+                        "playbacks ${event.visiblePlaybackIds}; presenter ${event.presenter}"
+                )
                 if (!_presentationActive.value && event.presenter?.id != null && event.presenter?.id != eyesonMeeting.getUserInfo()?.id) {
                     lastCameraState = isVideoEnabled()
                     _cameraActive.value = false
@@ -209,6 +230,12 @@ class MeetingViewModel @AssistedInject constructor(
 
             is MediaPlayback -> {
                 addEvent("MediaPlayback: playing ${event.playing}")
+                val playbacks = event.playing.mapNotNull { playback ->
+                    // One that replaces a participant's video is shown in their spot.
+                    LayoutPlayback.of(playback.playId, playback.name)
+                        .takeIf { playback.replacedUser == null }
+                }
+                _layoutSettings.update { it.withPlaybacks(playbacks) }
 
                 val playMedia = { exoPlayer: ExoPlayer, playback: Playback ->
                     viewModelScope.launch(Dispatchers.Main) {
@@ -242,7 +269,7 @@ class MeetingViewModel @AssistedInject constructor(
 
             is MediaPlaybackStarted -> {
                 addEvent(
-                    "MediaPlaybackStarted: mediaPlaybackResponse ${event.mediaPlaybackResponse}",
+                    "MediaPlaybackStarted: ${event.playId} mediaPlaybackResponse ${event.mediaPlaybackResponse}",
                     error = !event.mediaPlaybackResponse.isSuccessful()
                 )
 
@@ -292,6 +319,12 @@ class MeetingViewModel @AssistedInject constructor(
 
             is OptionsUpdated -> {
                 addEvent("OptionsUpdated: meetingOptions ${event.meetingOptions}")
+                setLayoutWidescreen(event.meetingOptions.widescreen)
+            }
+
+            is LayoutUpdated -> {
+                addEvent("LayoutUpdated: layoutUpdate ${event.layoutUpdate}")
+                showActiveLayout(event.layoutUpdate)
             }
 
             is UserJoined -> {
@@ -300,10 +333,12 @@ class MeetingViewModel @AssistedInject constructor(
 
             is UserLeft -> {
                 addEvent("UserLeft: users ${event.users}")
+                val left = event.users.map { it.id }
+                _layoutSettings.update { it.withoutParticipants(left) }
             }
 
             is UserListUpdated -> {
-                addEvent("UserListUpdated: users ${event.users}; playbackPlayIds ${event.playbackPlayIds}")
+                addEvent("UserListUpdated: users ${event.users}")
                 _userInMeeting.value = event.users
             }
 
@@ -466,6 +501,37 @@ class MeetingViewModel @AssistedInject constructor(
     val screenShareSettings: StateFlow<ScreenShareSettingsState> =
         _screenShareSettings.asStateFlow()
 
+    private val layoutPresets = listOf(
+        LayoutPreset(application.getString(R.string.layout_auto), name = null),
+        LayoutPreset(LayoutName.ONE),
+        LayoutPreset(LayoutName.TWO),
+        LayoutPreset(LayoutName.FOUR),
+        LayoutPreset(LayoutName.SIX),
+        LayoutPreset(LayoutName.NINE),
+        LayoutPreset(LayoutName.PRESENT_LOWER_3),
+        LayoutPreset.customMap(
+            application.getString(R.string.custom_map),
+            name = "demo-map",
+            // In pixels of the stream; fits both 1280x720 and 1280x960.
+            map = listOf(
+                MeetingOptions.LayoutMapEntry(20, 80, 400, 400, LayoutFitting.AUTO),
+                MeetingOptions.LayoutMapEntry(440, 160, 400, 400, LayoutFitting.CONTAIN),
+                MeetingOptions.LayoutMapEntry(860, 240, 400, 400, LayoutFitting.COVER),
+            )
+        ),
+    )
+
+    private val _layoutSettings = MutableStateFlow(
+        LayoutSettingsState(
+            presets = SettingsRange(
+                values = layoutPresets,
+                selectedIndex = 0,
+                onIndexChange = ::setLayoutPresetIndex
+            )
+        )
+    )
+    val layoutSettings: StateFlow<LayoutSettingsState> = _layoutSettings.asStateFlow()
+
     /**
      * Every control starts on the value the SDK uses when nothing was changed, which is what
      * [resetVideoOptions] goes back to.
@@ -584,6 +650,73 @@ class MeetingViewModel @AssistedInject constructor(
         }
     }
 
+    private fun setLayoutPresetIndex(index: Int) {
+        _layoutSettings.update { it.withPreset(index) }
+    }
+
+    private fun setLayoutWidescreen(widescreen: Boolean) {
+        _layoutSettings.update { it.copy(widescreen = widescreen) }
+    }
+
+    fun onLayoutSpotClick(index: Int) {
+        _layoutSettings.update { it.withSpotClicked(index) }
+    }
+
+    fun onLayoutParticipantClick(userId: String) {
+        _layoutSettings.update { it.withParticipantClicked(userId) }
+    }
+
+    fun clearSelectedLayoutSpot() {
+        _layoutSettings.update { it.withSelectedSpotCleared() }
+    }
+
+    fun setLayoutFillAutomatically(fillAutomatically: Boolean) {
+        _layoutSettings.update { it.copy(fillAutomatically = fillAutomatically) }
+    }
+
+    /**
+     * Shows the layout the meeting uses, whoever set it, so that the editor starts from what is
+     * in the video. Edits that were not applied yet are replaced by it.
+     */
+    private fun showActiveLayout(update: LayoutUpdate) {
+        _layoutSettings.update { state ->
+            val known = layoutPresets.indexOfFirst { it.shows(update) }
+            // A layout the demo doesn't offer is listed as an additional preset while it is active.
+            val presets = if (known >= 0) layoutPresets else layoutPresets + presetOf(update)
+            val index = if (known >= 0) known else presets.lastIndex
+            val spotCount = presets[index].spots(state.widescreen).size
+            state.copy(
+                presets = state.presets.copy(values = presets, selectedIndex = index),
+                available = update.available,
+                // Without known spots the users are kept as they are, to send them back unchanged.
+                assignment = if (spotCount > 0) update.users.fitTo(spotCount) else update.users,
+                selection = null,
+                fillAutomatically = update.mode != LayoutMode.CUSTOM,
+                showNames = update.showNames,
+                voiceActivation = update.voiceActivation
+            )
+        }
+    }
+
+    private fun presetOf(update: LayoutUpdate): LayoutPreset {
+        val label = update.name ?: application.getString(R.string.custom_map)
+        val predefined = LayoutName.fromApiName(update.name)
+        return when {
+            update.map.isNotEmpty() -> LayoutPreset.customMap(label, update.name, update.map)
+            predefined != null -> LayoutPreset(predefined)
+            // A name the SDK has no spots for.
+            else -> LayoutPreset(label, update.name)
+        }
+    }
+
+    fun setLayoutShowNames(showNames: Boolean) {
+        _layoutSettings.update { it.copy(showNames = showNames) }
+    }
+
+    fun setLayoutVoiceActivation(voiceActivation: Boolean) {
+        _layoutSettings.update { it.copy(voiceActivation = voiceActivation) }
+    }
+
     private fun addEvent(text: String, error: Boolean = false) {
         Timber.d("addEvent: $text")
         _events.value = emptyList<EventEntry>() + EventEntry(text, Date(), error) + _events.value
@@ -622,9 +755,7 @@ class MeetingViewModel @AssistedInject constructor(
     }
 
     override fun onCleared() {
-        super.onCleared()
-        remoteExoPlayer.release()
-        localExoPlayer.release()
+        disconnect()
     }
 
     fun connect(
@@ -696,11 +827,12 @@ class MeetingViewModel @AssistedInject constructor(
             }
 
             is JoinMode.GuestPermalink -> {
-                viewModelScope.launch {
+                permalinkJoinJob = viewModelScope.launch {
 
                     var permalinkMeetingInfo: PermalinkMeetingInfo?
                     while (true) {
-                        permalinkMeetingInfo = eyesonMeeting.getPermalinkMeetingInfo(joinMode.guestToken)
+                        permalinkMeetingInfo =
+                            eyesonMeeting.getPermalinkMeetingInfo(joinMode.guestToken)
                         when {
                             permalinkMeetingInfo == null -> {
                                 meetingState.value =
@@ -770,6 +902,9 @@ class MeetingViewModel @AssistedInject constructor(
     }
 
     fun disconnect() {
+        permalinkJoinJob?.cancel()
+        permalinkJoinJob = null
+
         audioManager.stop()
 
         remoteExoPlayer.release()
@@ -853,9 +988,8 @@ class MeetingViewModel @AssistedInject constructor(
     fun applyVideoOptions() {
         val settings = _videoSettings.value
         Timber.d(
-            "applyVideoOptions: resolution ${settings.resolutions.selected.resolution}; " +
-                    "fps ${settings.fps.selected}; maxBitrate ${settings.maxBitrate.selected}; " +
-                    "scaleResolutionDownBy ${settings.scaleDownBy.selected}"
+            "%snull", "applyVideoOptions: resolution ${settings.resolutions.selected.resolution}; " +
+                    "fps ${settings.fps.selected}; maxBitrate ${settings.maxBitrate.selected}; "
         )
         eyesonMeeting.updateVideoOptions(
             videoResolution = settings.resolutions.selected.resolution,
@@ -873,9 +1007,8 @@ class MeetingViewModel @AssistedInject constructor(
     fun applyScreenShareOptions() {
         val settings = _screenShareSettings.value
         Timber.d(
-            "applyScreenShareOptions: resolution ${settings.resolutions.selected.resolution}; " +
-                    "fps ${settings.fps.selected}; maxBitrate ${settings.maxBitrate.selected}; " +
-                    "scaleResolutionDownBy ${settings.scaleDownBy.selected}"
+            "%snull", "applyScreenShareOptions: resolution ${settings.resolutions.selected.resolution}; " +
+                    "fps ${settings.fps.selected}; maxBitrate ${settings.maxBitrate.selected}; "
         )
         eyesonMeeting.updateScreenShareOptions(
             screenShareFps = settings.fps.selected,
@@ -888,6 +1021,34 @@ class MeetingViewModel @AssistedInject constructor(
     fun resetScreenShareOptions() {
         _screenShareSettings.value = screenShareSettingsState()
         applyScreenShareOptions()
+    }
+
+    /**
+     * Logs the API's answer; the layout that is then active arrives as [LayoutUpdated].
+     */
+    fun applyLayout() {
+        val settings = _layoutSettings.value
+        val preset = settings.presets.selected
+        val custom = !settings.fillAutomatically && !preset.isAuto
+        val layout = Layout(
+            // AUTO fills the spots left empty with the other participants, CUSTOM keeps them empty.
+            mode = if (custom) LayoutMode.CUSTOM else LayoutMode.AUTO,
+            name = preset.name,
+            map = preset.map,
+            // One entry per spot, in the order of the spots: a participant's id, or "" for an
+            // empty spot.
+            users = settings.assignment.takeUnless { preset.isAuto },
+            showNames = settings.showNames,
+            voiceActivation = settings.voiceActivation
+        )
+        Timber.d("applyLayout: $layout")
+        viewModelScope.launch {
+            val layoutResponse = eyesonMeeting.setLayout(layout)
+            addEvent(
+                "setLayout: layoutResponse $layoutResponse",
+                error = !layoutResponse.isSuccessful()
+            )
+        }
     }
 
     fun sendChatMessage(message: String) {
@@ -1101,4 +1262,182 @@ data class ScreenShareSettingsState(
     val fps: SettingsRange<Int>,
     val maxBitrate: SettingsRange<Int>,
 )
+
+/**
+ * A layout the demo offers. [name] and [map] are both `null` for the automatic layout.
+ *
+ * @property standardSpots The spots in pixels of the 1280x960 stream, to draw them; `null` if the
+ *                         layout has none there or they are not known.
+ * @property widescreenSpots The same for the 1280x720 stream.
+ * @property map The spots to send along. `null` for a predefined layout, which the API knows by
+ *               its [name].
+ */
+data class LayoutPreset(
+    val label: String,
+    val name: String?,
+    val standardSpots: List<MeetingOptions.LayoutMapEntry>? = null,
+    val widescreenSpots: List<MeetingOptions.LayoutMapEntry>? = null,
+    val map: List<MeetingOptions.LayoutMapEntry>? = null,
+) {
+    /**
+     * A predefined layout, labelled with its API name: an identifier, not translatable text.
+     */
+    constructor(layout: LayoutName) : this(
+        label = layout.apiName,
+        name = layout.apiName,
+        standardSpots = layout.standardMap,
+        widescreenSpots = layout.widescreenMap,
+    )
+
+    val isAuto: Boolean get() = name == null && map == null
+
+    /** The spots in the order of `Layout.users`; empty for the automatic layout. */
+    fun spots(widescreen: Boolean): List<MeetingOptions.LayoutMapEntry> =
+        (if (widescreen) widescreenSpots else standardSpots).orEmpty()
+
+    /** Whether this is the layout [update] reports. */
+    fun shows(update: LayoutUpdate): Boolean =
+        name == update.name && (map != null) == update.map.isNotEmpty()
+
+    companion object {
+        /** A layout with its own spots, which are the same for both stream formats. */
+        fun customMap(
+            label: String,
+            name: String?,
+            map: List<MeetingOptions.LayoutMapEntry>,
+        ): LayoutPreset = LayoutPreset(label, name, map, map, map)
+    }
+}
+
+/** What was tapped first in the layout editor: the second tap says where it goes. */
+sealed interface LayoutSelection {
+    data class Participant(val userId: String) : LayoutSelection
+    data class Spot(val index: Int) : LayoutSelection
+}
+
+/**
+ * What the layout editor shows: a layout and who is in which of its spots, which
+ * [MeetingViewModel.applyLayout] sends to the meeting. Every [LayoutUpdated] replaces it with the
+ * layout the meeting uses.
+ *
+ * @property presets The layouts to pick from. A layout the demo doesn't offer is added at the end
+ *                   while the meeting uses it.
+ * @property widescreen Which of a preset's maps the meeting uses.
+ * @property available Whether the meeting allows layout changes.
+ * @property playbacks The playbacks running in the meeting that can be put into a spot.
+ * @property assignment Who is in which spot of the selected preset, as `Layout.users` takes it:
+ *                      a participant's id, a playback's `playId`, or `""` for an empty spot.
+ * @property selection What was tapped first in the editor; `null` if nothing is waiting for a
+ *                     second tap.
+ * @property fillAutomatically Whether eyeson puts the remaining participants into the spots left
+ *                             empty.
+ * @property showNames Whether the video shows the participants' names.
+ * @property voiceActivation Whether the spots follow who is speaking.
+ */
+data class LayoutSettingsState(
+    val presets: SettingsRange<LayoutPreset>,
+    val widescreen: Boolean = false,
+    val available: Boolean = true,
+    val playbacks: List<LayoutPlayback> = emptyList(),
+    val assignment: List<String> = emptyList(),
+    val selection: LayoutSelection? = null,
+    val fillAutomatically: Boolean = true,
+    val showNames: Boolean = true,
+    val voiceActivation: Boolean = false,
+) {
+    val spots: List<MeetingOptions.LayoutMapEntry> get() = presets.selected.spots(widescreen)
+
+    /** Keeps the participants in their spots as far as the new layout has them. */
+    fun withPreset(index: Int): LayoutSettingsState = copy(
+        presets = presets.copy(selectedIndex = index),
+        assignment = assignment.fitTo(presets.values[index].spots(widescreen).size),
+        selection = null
+    )
+
+    /**
+     * Places the selected participant into the spot, or swaps it with the selected spot. Without
+     * a selection the spot becomes the selection.
+     */
+    fun withSpotClicked(index: Int): LayoutSettingsState = when (val selected = selection) {
+        is LayoutSelection.Participant ->
+            copy(assignment = assignment.placing(selected.userId, index), selection = null)
+
+        is LayoutSelection.Spot ->
+            copy(assignment = assignment.swapping(selected.index, index), selection = null)
+
+        null -> copy(selection = LayoutSelection.Spot(index))
+    }
+
+    /**
+     * Places the participant into the selected spot. Without a selected spot the participant
+     * becomes the selection, or stops being it when tapped again.
+     */
+    fun withParticipantClicked(userId: String): LayoutSettingsState =
+        when (val selected = selection) {
+            is LayoutSelection.Spot ->
+                copy(assignment = assignment.placing(userId, selected.index), selection = null)
+
+            else -> copy(
+                selection = LayoutSelection.Participant(userId).takeUnless { it == selected }
+            )
+        }
+
+    fun withSelectedSpotCleared(): LayoutSettingsState = when (val selected = selection) {
+        is LayoutSelection.Spot ->
+            copy(assignment = assignment.placing("", selected.index), selection = null)
+
+        else -> this
+    }
+
+    /** Empties the spots of participants who left the meeting, or of playbacks that ended. */
+    fun withoutParticipants(userIds: Collection<String>): LayoutSettingsState = copy(
+        assignment = assignment.map { if (it in userIds) "" else it },
+        selection = selection.takeUnless {
+            it is LayoutSelection.Participant && it.userId in userIds
+        }
+    )
+
+    /** Offers [running] for the spots and empties the spots of the playbacks that ended. */
+    fun withPlaybacks(running: List<LayoutPlayback>): LayoutSettingsState {
+        val runningIds = running.map { it.playId }.toSet()
+        val ended = playbacks.map { it.playId }.filterNot { it in runningIds }
+        return withoutParticipants(ended).copy(playbacks = running)
+    }
+}
+
+/**
+ * A playback that can be put into a spot of a layout like a participant.
+ *
+ * @property playId The `playId` it was started with, which `Layout.users` takes for its spot.
+ * @property name Its name, `null` if it was started without one.
+ */
+data class LayoutPlayback(val playId: String, val name: String?) {
+    companion object {
+        /** `null` for a playback without a `playId`, which a layout can't refer to. */
+        fun of(playId: String?, name: String?): LayoutPlayback? =
+            playId?.takeIf { it.isNotEmpty() }?.let { LayoutPlayback(it, name) }
+    }
+}
+
+private fun List<String>.fitTo(count: Int): List<String> = List(count) { getOrElse(it) { "" } }
+
+/** Puts [userId] into the spot at [index], taking it out of the spot it was in. */
+private fun List<String>.placing(userId: String, index: Int): List<String> =
+    mapIndexed { i, current ->
+        when {
+            i == index -> userId
+            current == userId -> ""
+            else -> current
+        }
+    }
+
+private fun List<String>.swapping(first: Int, second: Int): List<String> {
+    if (first !in indices || second !in indices) {
+        return this
+    }
+    return toMutableList().also {
+        it[first] = this[second]
+        it[second] = this[first]
+    }
+}
 

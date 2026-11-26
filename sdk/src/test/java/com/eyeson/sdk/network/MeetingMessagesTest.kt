@@ -2,8 +2,12 @@ package com.eyeson.sdk.network
 
 import app.cash.turbine.test
 import com.eyeson.sdk.di.NetworkModule
+import com.eyeson.sdk.model.local.api.LayoutFitting
+import com.eyeson.sdk.model.local.api.LayoutMode
+import com.eyeson.sdk.model.local.api.LayoutUpdate
 import com.eyeson.sdk.model.local.api.MeetingOptions
 import com.eyeson.sdk.model.local.api.UserInfo
+import com.eyeson.sdk.model.local.api.toLayoutUpdate
 import com.eyeson.sdk.model.local.base.LocalBaseCommand
 import com.eyeson.sdk.model.local.meeting.BroadcastUpdateLocal
 import com.eyeson.sdk.model.local.meeting.CustomMessageLocal
@@ -101,6 +105,19 @@ class MeetingMessagesTest {
             ),
             receive(meetingFixture("custom"))
         )
+    }
+
+    @Test
+    fun messagesSentThroughTheApiAreAttributedWithoutTheirLegacySipDomain() = runTest {
+        val legacyId = "signaling-2@integrations.visocon.com"
+
+        val received = receiveAll(
+            meetingFixture("chat").replacing("signaling-2", legacyId),
+            meetingFixture("custom").replacing("signaling-2", legacyId),
+        )
+
+        assertEquals("signaling-2", assertIs<ChatIncoming>(received[0]).userId)
+        assertEquals("signaling-2", assertIs<CustomMessageLocal>(received[1]).userId)
     }
 
     @Test
@@ -282,6 +299,110 @@ class MeetingMessagesTest {
     }
 
     @Test
+    fun layoutMapMapsTheFittingOfEachSpot() = runTest {
+        val options = meetingFixture("options_update").replacing(
+            "\"layout_map\": null",
+            """"layout_map": [[0, 0, 640, 360, "contain"], [640, 0, 640, 360, "auto"],
+                [0, 360, 640, 360, "cover"], [640, 360, 320, 360, "stretch"],
+                [960, 360, 320, 180], [960, 540, 320, 180, 1]]"""
+        )
+
+        assertEquals(
+            listOf(
+                MeetingOptions.LayoutMapEntry(0, 0, 640, 360, LayoutFitting.CONTAIN),
+                MeetingOptions.LayoutMapEntry(640, 0, 640, 360, LayoutFitting.AUTO),
+                MeetingOptions.LayoutMapEntry(0, 360, 640, 360, LayoutFitting.COVER),
+                // An unknown or missing fitting keeps the spot.
+                MeetingOptions.LayoutMapEntry(640, 360, 320, 360, fitting = null),
+                MeetingOptions.LayoutMapEntry(960, 360, 320, 180, fitting = null),
+                MeetingOptions.LayoutMapEntry(960, 540, 320, 180, fitting = null),
+            ),
+            assertIs<OptionsUpdateLocal>(receive(options)).meetingOptions.layoutMap
+        )
+    }
+
+    @Test
+    fun layoutMapOfAnotherShapeDecodesLikeNoMap() = runTest {
+        val noMap = meetingFixture("options_update")
+        val otherShapes = listOf(
+            "\"[[0, 0, 640, 360]]\"",
+            """{"0": [0, 0, 640, 360]}""",
+            "[0, 0, 640, 360]",
+            "[[[0, 0, 640, 360]]]",
+        ).map { noMap.replacing("\"layout_map\": null", "\"layout_map\": $it") }
+
+        val received = receiveAll(noMap, *otherShapes.toTypedArray())
+
+        val reference = assertIs<OptionsUpdateLocal>(received.first())
+        assertEquals(emptyList(), reference.meetingOptions.layoutMap)
+        // None is dropped, and the fields after layout_map, like background_color, are still read.
+        assertEquals(List(otherShapes.size) { reference }, received.drop(1))
+    }
+
+    @Test
+    fun optionsUpdateOfACustomMapMapsToItsLayoutUpdate() = runTest {
+        // The layout part as a live meeting sent it after setting a custom map.
+        val options = meetingFixture("options_update")
+            .replacing(NINE_EMPTY_LAYOUT_USERS, "\"layout_users\": [\"user-1\", \"user-2\"]")
+            .replacing("\"layout_name\": \"nine\"", "\"layout_name\": \"custom-map\"")
+            .replacing(
+                "\"layout_map\": null",
+                "\"layout_map\": [[320,0,640,360,\"auto\"],[320,360,640,360,\"auto\"]]"
+            )
+
+        assertEquals(
+            LayoutUpdate(
+                mode = LayoutMode.AUTO,
+                name = "custom-map",
+                map = listOf(
+                    MeetingOptions.LayoutMapEntry(320, 0, 640, 360, LayoutFitting.AUTO),
+                    MeetingOptions.LayoutMapEntry(320, 360, 640, 360, LayoutFitting.AUTO),
+                ),
+                users = listOf("user-1", "user-2"),
+                showNames = true,
+                voiceActivation = false,
+                available = true,
+            ),
+            assertIs<OptionsUpdateLocal>(receive(options)).meetingOptions.toLayoutUpdate()
+        )
+    }
+
+    @Test
+    fun optionsUpdateWithoutALayoutMapsToAnEmptyLayoutUpdate() = runTest {
+        // What a live meeting sent after going back to the automatic layout.
+        val options = meetingFixture("options_update")
+            .replacing(NINE_EMPTY_LAYOUT_USERS, "\"layout_users\": null")
+            .replacing("\"layout_name\": \"nine\"", "\"layout_name\": null")
+
+        assertEquals(
+            LayoutUpdate(
+                mode = LayoutMode.AUTO,
+                name = null,
+                map = emptyList(),
+                users = emptyList(),
+                showNames = true,
+                voiceActivation = false,
+                available = true,
+            ),
+            assertIs<OptionsUpdateLocal>(receive(options)).meetingOptions.toLayoutUpdate()
+        )
+    }
+
+    @Test
+    fun layoutUpdateHasNoModeForAnUnknownOne() = runTest {
+        val options = listOf("custom", "stacked").map {
+            meetingFixture("options_update").replacing("\"layout\": \"auto\"", "\"layout\": \"$it\"")
+        }
+
+        assertEquals(
+            listOf(LayoutMode.CUSTOM, null),
+            receiveAll(*options.toTypedArray()).map {
+                assertIs<OptionsUpdateLocal>(it).meetingOptions.toLayoutUpdate().mode
+            }
+        )
+    }
+
+    @Test
     fun muteAllMapsTheUserWhoRequestedIt() = runTest {
         assertEquals(
             MuteLocalAudioLocal(
@@ -350,6 +471,9 @@ class MeetingMessagesTest {
     private companion object {
         const val RECORDING_DOWNLOAD = "https://fs.example.test/meetings/meeting-1/" +
             "recording-1.webm?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+
+        const val NINE_EMPTY_LAYOUT_USERS =
+            "\"layout_users\": [\"\", \"\", \"\", \"\", \"\", \"\", \"\", \"\", \"\"]"
 
         val JOHN_DOE = UserInfo(
             id = "user-1",

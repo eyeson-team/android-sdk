@@ -3,6 +3,8 @@ package com.eyeson.sdk.network
 import com.eyeson.sdk.model.api.MeetingDto
 import com.eyeson.sdk.model.api.PermalinkDto
 import com.eyeson.sdk.model.api.UserInMeetingDto
+import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.MeetingOptions
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -24,6 +26,9 @@ import io.ktor.resources.Resource
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonArray
+import kotlinx.serialization.json.buildJsonArray
 
 internal class EyesonRestClient(httpClient: HttpClient, json: Json, apiUrl: String) {
 
@@ -119,6 +124,23 @@ internal class EyesonRestClient(httpClient: HttpClient, json: Json, apiUrl: Stri
     suspend fun stopPresentation(accessKey: String): RestResponse<Unit> =
         client.delete(resource = Room.Presentation(Room(accessKey = accessKey))).toRestResponse()
 
+    suspend fun setLayout(accessKey: String, layout: Layout): RestResponse<Unit> =
+        client.post(resource = Room.Layout(Room(accessKey = accessKey))) {
+            formBody {
+                append("layout", layout.mode.apiValue)
+                appendNotNull("name", layout.name)
+                appendNotNull("map", layout.map?.takeIf { it.isNotEmpty() }?.toApiValue())
+                layout.users?.forEach { append("users[]", it) }
+                appendNotNull("show_names", layout.showNames?.toString())
+                appendNotNull("voice_activation", layout.voiceActivation?.toString())
+                appendNotNull("audio_insert", layout.audioInsert?.apiValue)
+                layout.audioInsertPosition?.let {
+                    append("audio_insert_position[x]", it.x.toString())
+                    append("audio_insert_position[y]", it.y.toString())
+                }
+            }
+        }.toRestResponse()
+
     suspend fun getPermalinkMeetingInfo(token: String): RestResponse<PermalinkDto> =
         client.get(resource = Permalink(token = token)).toRestResponse()
 
@@ -143,6 +165,20 @@ private fun HttpRequestBuilder.formBody(builder: ParametersBuilder.() -> Unit) {
 private fun ParametersBuilder.appendNotNull(name: String, value: String?) {
     value?.let { append(name, it) }
 }
+
+// The API takes the map as a JSON string of [x, y, width, height, fitting] spots.
+private fun List<MeetingOptions.LayoutMapEntry>.toApiValue(): String =
+    buildJsonArray {
+        forEach { entry ->
+            addJsonArray {
+                add(entry.x)
+                add(entry.y)
+                add(entry.width)
+                add(entry.height)
+                entry.fitting?.let { add(it.apiValue) }
+            }
+        }
+    }.toString()
 
 @Serializable
 @Resource("/guests/{guestToken}")
@@ -171,6 +207,10 @@ private class Room(val accessKey: String) {
     @Serializable
     @Resource("presentation")
     class Presentation(val parent: Room)
+
+    @Serializable
+    @Resource("layout")
+    class Layout(val parent: Room)
 }
 
 @Serializable

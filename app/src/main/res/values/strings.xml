@@ -78,6 +78,25 @@
     <string name="apply">Apply</string>
     <string name="reset">Reset</string>
 
+    <string name="layout">Layout</string>
+    <string name="layout_auto">Auto</string>
+    <string name="custom_map">Custom map</string>
+    <string name="layout_auto_description">eyeson picks the layout and the positions as participants join and leave</string>
+    <string name="layout_spots_unknown">The spots of this layout are not known</string>
+    <string name="layout_not_available">This meeting does not allow layout changes</string>
+    <string name="layout_hint_idle">Tap a participant, then a spot</string>
+    <string name="layout_hint_participant">Tap a spot for %1$s</string>
+    <string name="layout_hint_spot_empty">Tap a participant for spot %1$d</string>
+    <string name="layout_hint_spot_occupied">Tap another spot to move or swap</string>
+    <string name="layout_clear_spot">Clear spot</string>
+    <string name="layout_everyone_placed">Everyone has a spot</string>
+    <string name="layout_spot_empty">Spot %1$d, empty</string>
+    <string name="layout_spot_occupied">Spot %1$d, %2$s</string>
+    <string name="fill_empty_spots">Fill empty spots automatically</string>
+    <string name="fill_empty_spots_description">Puts the other participants into the spots left empty</string>
+    <string name="arrange_by_voice_activity">Arrange users by voice activity</string>
+    <string name="show_names">Show names</string>
+
     <!-- Meeting -->
     <string name="no_video_is_sent_or_received">No video stream is sent or received to save bandwidth in poor connection environments</string>
     <string name="participants">Participants</string>

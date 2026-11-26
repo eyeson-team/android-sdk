@@ -48,6 +48,7 @@ events/                  # Public: EyesonEvent (sealed) and its payload types
 model/local/api|statistic/  # Public models; everything else under model/ is internal
 network/                 # REST (Ktor resources), meeting + signalling WebSockets (Ktor)
 callLogic/               # CallLogic: wires signalling to the PeerConnection
+participants/            # Participants: members, user lookups with backoff and retry, join/leave events
 webrtc/                  # PeerConnectionClient, VideoRenderer (public), EyesonEglBase
 serializer/              # kotlinx.serialization: incoming-message polymorphism, AsString, Date
 service/                 # ScreenCapturerService (merged into consumer manifests)
@@ -64,7 +65,9 @@ utils/Logger.kt          # The only logger to use (never android.util.Log)
    onto `PeerConnectionParameters.send*/receive*`.
 3. **Events**: wire DTOs → `toLocal()` → internal `*Local` commands → mapped to public `EyesonEvent`s
    in `EyesonMeeting.handleWebSocketEvents`/`handleCallEvents`, emitted on the hot `events`
-   `SharedFlow` (`replay = 0`).
+   `SharedFlow` (`replay = 0`). `Participants` emits only `UserJoined`/`UserLeft`/`UserListUpdated`,
+   through the same `emitEyesonEvent()`; every other event that names a participant gets the user
+   from `Participants.resolve()` and is built where it is mapped.
 4. **Leave**: `leave()` cancels the scope's children, not the scope, so an instance can re-join.
 
 ## Key Technologies
