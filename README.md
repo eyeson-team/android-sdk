@@ -230,3 +230,58 @@ for the other.
 val update = event.layoutUpdate
 val spots = LayoutName.fromApiName(update.name)?.map(eyesonMeeting.isWidescreen()) ?: update.map
 ```
+
+### Image sources
+An image source shows a PNG, JPEG, WEBP or SVG image in the meeting's video, in a spot of its own.
+`setImageSource` has eyeson load it from a public URL, `uploadImageSource` uploads it. Like
+`setLayout`, both suspend until the API has answered and return that answer. An `imageSourceId`
+that is already in use updates that image source in place.
+```kotlin
+lifecycleScope.launch {
+    val response = eyesonMeeting.setImageSource(
+        url = "https://example.com/dashboard.png",
+        imageSourceId = "dashboard",
+        name = "Dashboard",
+        objectFit = LayoutFitting.CONTAIN,
+        refreshIntervalSeconds = 30 // reloads the image every 30 seconds; URLs only
+    )
+    if (!response.isSuccessful()) {
+        Log.w(TAG, "image source not set: $response")
+    }
+}
+```
+An upload takes the image's bytes and their `ImageSourceFormat`, which
+`ImageSourceFormat.fromMimeType` gets from a MIME type, e.g. the one of a picked file.
+```kotlin
+lifecycleScope.launch {
+    val format = ImageSourceFormat.fromMimeType(contentResolver.getType(uri)) ?: return@launch
+    val image = withContext(Dispatchers.IO) {
+        contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    } ?: return@launch
+    eyesonMeeting.uploadImageSource(image, format, imageSourceId = "floor-plan")
+}
+```
+`removeImageSource` removes an image source again, no matter who added it, e.g. later when the
+user is done with it.
+```kotlin
+lifecycleScope.launch {
+    eyesonMeeting.removeImageSource("floor-plan")
+}
+```
+`ImageSourcesUpdated` lists every image source in the meeting whenever one is added, updated or
+removed, no matter who changed it. The ones present at join time are
+`MeetingInfoInitial.imageSources`.
+```kotlin
+is ImageSourcesUpdated -> Log.d(TAG, "images: ${event.imageSources.map { it.imageSourceId }}")
+```
+An `imageSourceId` in `Layout.users` puts the image into that spot of a custom layout, as a
+participant's `UserInfo.id` does for them.
+```kotlin
+eyesonMeeting.setLayout(
+    Layout(
+        mode = LayoutMode.CUSTOM,
+        name = LayoutName.TWO.apiName,
+        users = listOf(presenter.id, "dashboard")
+    )
+)
+```

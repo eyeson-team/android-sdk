@@ -118,7 +118,7 @@ class LayoutSettingsStateTest {
         val state = state()
             .withParticipantClicked("a").withSpotClicked(0)
             .withParticipantClicked("b")
-            .withoutParticipants(listOf("a", "b"))
+            .withoutSources(listOf("a", "b"))
 
         assertEquals(listOf("", "", "", ""), state.assignment)
         assertNull(state.selection)
@@ -161,6 +161,68 @@ class LayoutSettingsStateTest {
         assertNull(LayoutPlayback.of(null, "Intro video"))
         assertNull(LayoutPlayback.of("", "Intro video"))
         assertEquals(LayoutPlayback("intro", null), LayoutPlayback.of("intro", null))
+    }
+
+    @Test
+    fun `an image source is placed like a participant`() {
+        val state = state()
+            .withImageSources(listOf(LayoutImageSource("logo", "Logo")))
+            .withSpotClicked(3).withParticipantClicked("logo")
+
+        assertEquals(listOf("", "", "", "logo"), state.assignment)
+        assertNull(state.selection)
+    }
+
+    @Test
+    fun `removed image sources free their spot and the selection`() {
+        val logo = LayoutImageSource("logo", null)
+        val map = LayoutImageSource("map", null)
+        val state = state()
+            .withImageSources(listOf(logo, map))
+            .withParticipantClicked("logo").withSpotClicked(0)
+            .withParticipantClicked("map")
+            .withImageSources(emptyList())
+
+        assertEquals(listOf("", "", "", ""), state.assignment)
+        assertNull(state.selection)
+        assertEquals(emptyList<LayoutImageSource>(), state.imageSources)
+    }
+
+    @Test
+    fun `image sources that stay keep their spot`() {
+        val renamed = LayoutImageSource("logo", "Logo")
+        val added = LayoutImageSource("map", null)
+        val state = state()
+            .withImageSources(listOf(LayoutImageSource("logo", null)))
+            .withParticipantClicked("logo").withSpotClicked(2)
+            .withImageSources(listOf(renamed, added))
+
+        assertEquals(listOf("", "", "logo", ""), state.assignment)
+    }
+
+    @Test
+    fun `playbacks and image sources end independently`() {
+        val state = state()
+            .withPlaybacks(listOf(LayoutPlayback("intro", null)))
+            .withImageSources(listOf(LayoutImageSource("logo", null)))
+            .withParticipantClicked("intro").withSpotClicked(0)
+            .withParticipantClicked("logo").withSpotClicked(1)
+
+        assertEquals(listOf("", "logo", "", ""), state.withPlaybacks(emptyList()).assignment)
+        assertEquals(listOf("intro", "", "", ""), state.withImageSources(emptyList()).assignment)
+    }
+
+    @Test
+    fun `an image source without an id is not offered`() {
+        assertNull(LayoutImageSource.of(null, "Logo"))
+        assertNull(LayoutImageSource.of("", "Logo"))
+        assertEquals(LayoutImageSource("logo", null), LayoutImageSource.of("logo", null))
+    }
+
+    @Test
+    fun `a blank image source name counts as none`() {
+        assertEquals(LayoutImageSource("logo", null), LayoutImageSource.of("logo", " "))
+        assertEquals(LayoutImageSource("logo", "Logo"), LayoutImageSource.of("logo", "Logo"))
     }
 
     @Test

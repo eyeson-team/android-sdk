@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsEndWidth
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -32,17 +33,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Alignment.Companion.TopEnd
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -109,11 +117,7 @@ fun OverlayMenu(
                                     }
                                 }
                                 if (showDivider) {
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.onSurface.copy(
-                                            alpha = 0.1f
-                                        )
-                                    )
+                                    HorizontalDivider(color = overlayMenuDividerColor())
                                 }
                             }
                         }
@@ -173,4 +177,51 @@ fun OverlayMenu(
     }
 }
 
+/**
+ * The line between an overlay menu's two panes side by side, like the line under its title.
+ *
+ * Put [drawOverlayMenuPaneDivider] on the row and [OverlayMenuPaneGap] between the panes. The line
+ * is drawn over the row's full height without taking part in its measuring, so a sheet that is
+ * as tall as its content stays so.
+ */
+@Stable
+class OverlayMenuPaneDivider internal constructor() {
+    internal var x by mutableFloatStateOf(Float.NaN)
+    internal var color by mutableStateOf(Color.Unspecified)
+}
 
+@Composable
+fun rememberOverlayMenuPaneDivider(): OverlayMenuPaneDivider {
+    val divider = remember { OverlayMenuPaneDivider() }
+    val color = overlayMenuDividerColor()
+    SideEffect { divider.color = color }
+    return divider
+}
+
+/** Draws [divider]'s line; it must come after the row's padding, where the panes start. */
+fun Modifier.drawOverlayMenuPaneDivider(divider: OverlayMenuPaneDivider): Modifier = drawBehind {
+    val x = divider.x
+    if (!x.isNaN()) {
+        drawLine(
+            color = divider.color,
+            start = Offset(x, 0f),
+            end = Offset(x, size.height),
+            strokeWidth = DividerDefaults.Thickness.toPx()
+        )
+    }
+}
+
+/** The room between the panes, with [divider]'s line in its middle. */
+@Composable
+fun OverlayMenuPaneGap(divider: OverlayMenuPaneDivider, modifier: Modifier = Modifier) {
+    Spacer(
+        modifier = modifier
+            .width(OverlayMenuPaneGapWidth)
+            .onPlaced { divider.x = it.positionInParent().x + it.size.width / 2f }
+    )
+}
+
+private val OverlayMenuPaneGapWidth = 32.dp + DividerDefaults.Thickness
+
+@Composable
+private fun overlayMenuDividerColor(): Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)

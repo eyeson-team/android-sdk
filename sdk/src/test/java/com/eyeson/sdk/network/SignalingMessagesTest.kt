@@ -175,6 +175,18 @@ class SignalingMessagesTest {
         assertEquals(-1, update.desktopStreamingId)
     }
 
+    // Before image sources were left out, every one in the video was looked up as a user.
+    @Test
+    fun sourceUpdateListsAnImageSourceAsVideoSourceButNotAsParticipant() = runTest {
+        val update = assertIs<SourceUpdate>(receive(signalingFixture("source_update_image")))
+
+        assertEquals(
+            listOf("signaling-2", "client-1", "image-5f0a1b2c3d4e5f6a7b8c9d0f"),
+            update.videSources.map { update.sources[it] }
+        )
+        assertEquals(listOf("signaling-2", "client-1"), update.participantIds)
+    }
+
     @Test
     fun memberListDuringPlaybackDoesNotCountThePlayback() = runTest {
         assertEquals(

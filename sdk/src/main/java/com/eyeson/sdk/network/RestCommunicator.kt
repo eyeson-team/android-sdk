@@ -4,7 +4,9 @@ import com.eyeson.sdk.di.NetworkModule
 import com.eyeson.sdk.exceptions.internal.FaultyInfoException
 import com.eyeson.sdk.model.api.MeetingDto
 import com.eyeson.sdk.model.api.toLocal
+import com.eyeson.sdk.model.local.api.ImageSourceFormat
 import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.PermalinkMeetingInfo
 import com.eyeson.sdk.model.local.api.UserWithSignaling
 import com.eyeson.sdk.utils.Logger
@@ -84,6 +86,35 @@ internal class RestCommunicator(
     suspend fun setLayout(accessKey: String, layout: Layout): Int? =
         responseOrNull("Layout") {
             restClient.setLayout(accessKey, layout)
+        }?.code
+
+    suspend fun setImageSource(
+        accessKey: String,
+        url: String,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting?,
+        refreshIntervalSeconds: Int,
+    ): Int? =
+        responseOrNull("Image source") {
+            restClient.setImageSource(accessKey, url, imageSourceId, name, objectFit, refreshIntervalSeconds)
+        }?.code
+
+    suspend fun uploadImageSource(
+        accessKey: String,
+        image: ByteArray,
+        format: ImageSourceFormat,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting?,
+    ): Int? =
+        responseOrNull("Image source upload") {
+            restClient.uploadImageSource(accessKey, image, format, imageSourceId, name, objectFit)
+        }?.code
+
+    suspend fun removeImageSource(accessKey: String, imageSourceId: String): Int? =
+        responseOrNull("Image source removal") {
+            restClient.removeImageSource(accessKey, imageSourceId)
         }?.code
 
     private fun <T> RestResponse<T>.bodyOrThrow(): T = body ?: throw FaultyInfoException(code)

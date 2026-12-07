@@ -11,8 +11,9 @@ package com.eyeson.sdk.model.local.api
  * @property map Spots of a custom layout; empty for a predefined one, whose spots
  *               [LayoutName.fromApiName] and [LayoutName.map] give.
  * @property users Who is in which spot, in the order of the spots: a participant's [UserInfo.id],
- *                 a custom position identifier, or `""` for an empty spot. Empty if no spots were
- *                 assigned.
+ *                 a playback's [Playback.playId], an image source's
+ *                 [ImageSource.imageSourceId], a custom position identifier, or `""` for an empty
+ *                 spot. Empty if no spots were assigned.
  * @property showNames Whether display names are drawn into the video.
  * @property voiceActivation Whether participants outside the layout are moved into it when they
  *                           speak.

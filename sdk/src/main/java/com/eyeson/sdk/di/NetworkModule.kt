@@ -7,10 +7,14 @@ import com.eyeson.sdk.utils.Logger
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.UserAgent
+import io.ktor.client.plugins.api.SendingRequest
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.logging.LogLevel
 import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.http.HttpHeaders
+import io.ktor.util.AttributeKey
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.tls.HandshakeCertificates
@@ -121,6 +125,12 @@ internal object NetworkModule {
                 // Ktor's BODY leaves out headers.
                 level = if (BuildConfig.DEBUG) LogLevel.ALL else LogLevel.NONE
                 sanitizeHeader { it == HttpHeaders.Authorization }
+                // Ktor logs a request body as one string, whatever its size, so an image upload
+                // could run the app out of memory. Uploads get UploadLogging's log instead.
+                filter { request -> !isUpload(request.body) }
+            }
+            if (BuildConfig.DEBUG) {
+                install(UploadLogging)
             }
         }
     }
@@ -131,3 +141,37 @@ internal object NetworkModule {
 private object HttpLogger : KtorLogger {
     override fun log(message: String) = Logger.d(message)
 }
+
+/**
+ * Logs the uploads that [Logging] leaves out, like Ktor logs other calls but without the body:
+ * the request's URL, method, content type and size, and the response's status.
+ */
+private val UploadLogging = createClientPlugin("UploadLogging") {
+    on(SendingRequest) { request, content ->
+        if (!isUpload(content)) {
+            return@on
+        }
+        request.attributes.put(LoggedUpload, Unit)
+        val size = content.contentLength?.let { "$it bytes" } ?: "size unknown"
+        HttpLogger.log(
+            "REQUEST: ${request.url.buildString()}\n" +
+                    "METHOD: ${request.method.value}\n" +
+                    "BODY Content-Type: ${content.contentType}\n" +
+                    "BODY omitted ($size)"
+        )
+    }
+    onResponse { response ->
+        if (!response.call.attributes.contains(LoggedUpload)) {
+            return@onResponse
+        }
+        HttpLogger.log(
+            "RESPONSE: ${response.status}\n" +
+                    "METHOD: ${response.call.request.method.value}\n" +
+                    "FROM: ${response.call.request.url}"
+        )
+    }
+}
+
+private val LoggedUpload = AttributeKey<Unit>("LoggedUpload")
+
+private fun isUpload(body: Any): Boolean = body is MultiPartFormDataContent

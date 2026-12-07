@@ -1,0 +1,22 @@
+{
+  "type": "source_update",
+  "msg_id": "msg-10",
+  "from": "conf-1",
+  "to": "client-1",
+  "data": {
+    "call_id": "call-1",
+    "asrc": [0, 1],
+    "vsrc": [0, 1, 2],
+    "bcast": true,
+    "dims": [
+      { "w": 640, "h": 360, "x": 0, "y": 0 },
+      { "w": 640, "h": 360, "x": 640, "y": 0 },
+      { "w": 1280, "h": 360, "x": 0, "y": 360 }
+    ],
+    "l": 1,
+    "src": ["signaling-2", "client-1", "image-5f0a1b2c3d4e5f6a7b8c9d0f"],
+    "tovl": true,
+    "psrc": -1,
+    "dsrc": -1
+  }
+}

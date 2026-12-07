@@ -17,6 +17,7 @@ internal data class MeetingDto(
     @SerialName("signaling") var signaling: SignalingDto,
     @SerialName("options") var options: MeetingOptionsDto,
     @SerialName("playbacks") var playbacks: List<PlaybackDto>,
+    @SerialName("image_sources") var imageSources: List<ImageSourceDto>,
 ) {
     @Serializable
     data class Links(

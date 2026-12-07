@@ -14,10 +14,16 @@ The format is based on [Keep a Changelog] and this project adheres to
   - `getMediaOptions`
   - `eglBaseContext`, static and valid for the whole process
   - `setLayout`, suspending until the API answers with a `LayoutResponse`
+  - `setImageSource`, `uploadImageSource`, `removeImageSource`, suspending until the API answers
+    with an `ImageSourceResponse`
 - `Layout`, `LayoutMode`, `LayoutFitting`, `AudioInsert`, `AudioInsertPosition`, `LayoutResponse`
 - `LayoutName`, the predefined layouts with the spots of their 4:3 and widescreen maps
+- `ImageSource`, `ImageSourceFormat`, `ImageSourceResponse`
+- `MeetingInfoInitial`, `MeetingInfo`
+  - `imageSources`
 - `EyesonEvent`
   - `LayoutUpdated` with `LayoutUpdate`, on joining and on every layout change
+  - `ImageSourcesUpdated`, on every change to the meeting's image sources
 - `MeetingOptions.LayoutMapEntry`
   - `fitting`
 - `AudioOptions`, fixed per `EyesonMeeting` instance
@@ -41,6 +47,7 @@ The format is based on [Keep a Changelog] and this project adheres to
   - Screen share settings while sharing the screen
   - Layout settings while in a meeting, with participants and playbacks assigned to the spots of
     a layout
+  - Image sources from a URL or a local file, assignable to layout spots
 ### Changed
 - `EyesonMeeting` constructor takes `audioOptions`, `videoOptions`, `screenShareOptions` and
   `sdkOptions`
@@ -194,9 +201,12 @@ The format is based on [Keep a Changelog] and this project adheres to
   and reported with a late `UserJoined`
 - A slow user lookup holding up all other meeting events for up to 10 s; lookups for an event
   give up after 2 s
+- Image sources in the composed video looked up as participants on every `VideoSourceUpdated`
 - Empty `UserJoined` and `UserLeft` when none of the participants could be looked up
 - Demo app
   - Back from the QR scanner clearing the guest token
+  - In-call notification starting a second app instance while another screen, e.g. the file
+    picker, was open on top of the meeting
 ## [Released]
 ## [1.2.0] - 2025-03-24
 ### Added

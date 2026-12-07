@@ -3,7 +3,9 @@ package com.eyeson.sdk.network
 import com.eyeson.sdk.model.api.MeetingDto
 import com.eyeson.sdk.model.api.PermalinkDto
 import com.eyeson.sdk.model.api.UserInMeetingDto
+import com.eyeson.sdk.model.local.api.ImageSourceFormat
 import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.MeetingOptions
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -14,9 +16,14 @@ import io.ktor.client.plugins.resources.delete
 import io.ktor.client.plugins.resources.get
 import io.ktor.client.plugins.resources.post
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.forms.FormBuilder
 import io.ktor.client.request.forms.FormDataContent
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
 import io.ktor.http.ParametersBuilder
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
@@ -141,6 +148,64 @@ internal class EyesonRestClient(httpClient: HttpClient, json: Json, apiUrl: Stri
             }
         }.toRestResponse()
 
+    suspend fun setImageSource(
+        accessKey: String,
+        url: String,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting?,
+        refreshIntervalSeconds: Int,
+    ): RestResponse<Unit> =
+        client.post(resource = Room.ImageSources(Room(accessKey = accessKey))) {
+            formBody {
+                append("url", url)
+                appendNotNull("image_source_id", imageSourceId)
+                appendNotNull("name", name)
+                appendNotNull("object_fit", objectFit?.apiValue)
+                append("refresh_interval", refreshIntervalSeconds.toString())
+            }
+        }.toRestResponse()
+
+    suspend fun uploadImageSource(
+        accessKey: String,
+        image: ByteArray,
+        format: ImageSourceFormat,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting?,
+    ): RestResponse<Unit> =
+        client.post(resource = Room.ImageSources(Room(accessKey = accessKey))) {
+            setBody(
+                MultiPartFormDataContent(
+                    formData {
+                        append(
+                            "file",
+                            image,
+                            Headers.build {
+                                append(HttpHeaders.ContentType, format.mimeType)
+                                // Joined with the part's name into one Content-Disposition.
+                                append(
+                                    HttpHeaders.ContentDisposition,
+                                    "filename=\"image.${format.fileExtension}\""
+                                )
+                            }
+                        )
+                        appendNotNull("image_source_id", imageSourceId)
+                        appendNotNull("name", name)
+                        appendNotNull("object_fit", objectFit?.apiValue)
+                    }
+                )
+            )
+        }.toRestResponse()
+
+    suspend fun removeImageSource(
+        accessKey: String,
+        imageSourceId: String,
+    ): RestResponse<Unit> =
+        client.delete(
+            resource = Room.ImageSource(Room(accessKey = accessKey), imageSourceId = imageSourceId)
+        ).toRestResponse()
+
     suspend fun getPermalinkMeetingInfo(token: String): RestResponse<PermalinkDto> =
         client.get(resource = Permalink(token = token)).toRestResponse()
 
@@ -163,6 +228,10 @@ private fun HttpRequestBuilder.formBody(builder: ParametersBuilder.() -> Unit) {
 }
 
 private fun ParametersBuilder.appendNotNull(name: String, value: String?) {
+    value?.let { append(name, it) }
+}
+
+private fun FormBuilder.appendNotNull(name: String, value: String?) {
     value?.let { append(name, it) }
 }
 
@@ -211,6 +280,14 @@ private class Room(val accessKey: String) {
     @Serializable
     @Resource("layout")
     class Layout(val parent: Room)
+
+    @Serializable
+    @Resource("image_sources")
+    class ImageSources(val parent: Room)
+
+    @Serializable
+    @Resource("image_sources/{imageSourceId}")
+    class ImageSource(val parent: Room, val imageSourceId: String)
 }
 
 @Serializable

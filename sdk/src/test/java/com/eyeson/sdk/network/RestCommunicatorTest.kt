@@ -5,6 +5,8 @@ import com.eyeson.sdk.BuildConfig
 import com.eyeson.sdk.exceptions.internal.FaultyInfoException
 import com.eyeson.sdk.model.local.api.AudioInsert
 import com.eyeson.sdk.model.local.api.AudioInsertPosition
+import com.eyeson.sdk.model.local.api.ImageSource
+import com.eyeson.sdk.model.local.api.ImageSourceFormat
 import com.eyeson.sdk.model.local.api.Layout
 import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.LayoutMode
@@ -17,13 +19,18 @@ import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.Headers
 import okhttp3.Headers.Companion.headersOf
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartReader
+import okio.Buffer
 import java.net.URLDecoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -86,6 +93,19 @@ class RestCommunicatorTest {
         assertEquals("https://api.example.test/rt?access_key=test-access-key", meeting.links.websocket)
         assertNull(meeting.recording)
         assertEquals(emptyList(), meeting.playbacks)
+        assertEquals(
+            listOf(
+                ImageSource(
+                    imageSourceId = "live-dashboard",
+                    name = "Live Dashboard",
+                    url = "https://media.example.test/images/dashboard.png",
+                    contentType = "image/png",
+                    objectFit = LayoutFitting.CONTAIN,
+                    refreshIntervalSeconds = 30,
+                )
+            ),
+            meeting.imageSources.map { it.toLocal() }
+        )
         assertEquals("wss://sig.example.test/call", meeting.signaling.options.endpoint)
         assertEquals("test-auth-token", meeting.signaling.options.authToken)
         assertEquals(
@@ -116,6 +136,7 @@ class RestCommunicatorTest {
         assertEquals("snapshot-1", snapshot.id)
         assertEquals(Instant.parse("2025-03-19T12:45:05.275Z").toEpochMilli(), snapshot.createdAt.time)
         assertEquals("user-1", snapshot.creator.id)
+        assertEquals(emptyList(), meeting.imageSources)
     }
 
     @Test
@@ -136,6 +157,18 @@ class RestCommunicatorTest {
             ),
             meeting.options.toLocal().layoutMap
         )
+    }
+
+    @Test
+    fun meetingWithAFractionalRefreshIntervalParses() = runTest {
+        // Such an interval must not fail the whole meeting, and with it the join.
+        val meetingJson = fixture("meeting.json")
+            .replacing("\"refresh_interval\": 30", "\"refresh_interval\": 30.0")
+        server.enqueue(jsonResponse(body = meetingJson))
+
+        val meeting = communicator.getMeetingInfo("test-access-key")
+
+        assertEquals(listOf(30), meeting.imageSources.map { it.toLocal().refreshIntervalSeconds })
     }
 
     @Test
@@ -487,6 +520,177 @@ class RestCommunicatorTest {
     }
 
     @Test
+    fun setImageSourcePostsAllFields() = runTest {
+        server.enqueue(MockResponse(code = 201))
+
+        val code = communicator.setImageSource(
+            accessKey = "test-access-key",
+            url = "https://media.example.test/dashboard.png?token=a&b=c",
+            imageSourceId = "live-dashboard",
+            name = "Live Dashboard",
+            objectFit = LayoutFitting.CONTAIN,
+            refreshIntervalSeconds = 30,
+        )
+
+        val request = takeRequest()
+        assertEquals(201, code)
+        assertEquals("POST", request.method)
+        assertEquals("/rooms/test-access-key/image_sources", request.target)
+        assertFormContentType(request)
+        assertEquals(
+            mapOf(
+                "url" to "https://media.example.test/dashboard.png?token=a&b=c",
+                "image_source_id" to "live-dashboard",
+                "name" to "Live Dashboard",
+                "object_fit" to "contain",
+                "refresh_interval" to "30",
+            ),
+            request.formFields()
+        )
+    }
+
+    @Test
+    fun setImageSourceOmitsNullFields() = runTest {
+        server.enqueue(MockResponse(code = 201))
+
+        communicator.setImageSource(
+            accessKey = "test-access-key",
+            url = "https://media.example.test/image.png",
+            imageSourceId = null,
+            name = null,
+            objectFit = null,
+            refreshIntervalSeconds = 0,
+        )
+
+        assertEquals(
+            mapOf("url" to "https://media.example.test/image.png", "refresh_interval" to "0"),
+            takeRequest().formFields()
+        )
+    }
+
+    @Test
+    fun uploadImageSourcePostsTheFileAndFieldsAsMultipart() = runTest {
+        server.enqueue(MockResponse(code = 201))
+        // Not valid UTF-8, and with line breaks, so the bytes have to arrive as they are.
+        val image = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF.toByte())
+
+        val code = communicator.uploadImageSource(
+            accessKey = "test-access-key",
+            image = image,
+            format = ImageSourceFormat.PNG,
+            imageSourceId = "floor-plan",
+            name = "Floor Plan & Co",
+            objectFit = LayoutFitting.CONTAIN,
+        )
+
+        val request = takeRequest()
+        assertEquals(201, code)
+        assertEquals("POST", request.method)
+        assertEquals("/rooms/test-access-key/image_sources", request.target)
+        val parts = request.multipartParts()
+        val file = parts.getValue("file")
+        assertEquals("image/png", file.headers["Content-Type"])
+        assertEquals(
+            "form-data; name=\"file\"; filename=\"image.png\"",
+            file.headers["Content-Disposition"]
+        )
+        assertContentEquals(image, file.body)
+        assertEquals(
+            mapOf(
+                "image_source_id" to "floor-plan",
+                "name" to "Floor Plan & Co",
+                "object_fit" to "contain",
+            ),
+            parts.filterKeys { it != "file" }.mapValues { it.value.body.decodeToString() }
+        )
+    }
+
+    @Test
+    fun uploadImageSourceNamesTheFileAfterItsFormatAndOmitsNullFields() = runTest {
+        val fileNames = mapOf(
+            ImageSourceFormat.PNG to "image.png",
+            ImageSourceFormat.JPEG to "image.jpg",
+            ImageSourceFormat.WEBP to "image.webp",
+            ImageSourceFormat.SVG to "image.svg",
+        )
+        assertEquals(ImageSourceFormat.entries.toSet(), fileNames.keys)
+
+        fileNames.forEach { (format, fileName) ->
+            server.enqueue(MockResponse(code = 201))
+
+            communicator.uploadImageSource(
+                accessKey = "test-access-key",
+                image = byteArrayOf(1, 2, 3),
+                format = format,
+                imageSourceId = null,
+                name = null,
+                objectFit = null,
+            )
+
+            val parts = takeRequest().multipartParts()
+            assertEquals(setOf("file"), parts.keys)
+            val file = parts.getValue("file")
+            assertEquals(format.mimeType, file.headers["Content-Type"])
+            assertEquals(
+                "form-data; name=\"file\"; filename=\"$fileName\"",
+                file.headers["Content-Disposition"]
+            )
+        }
+    }
+
+    // Ktor's HTTP log would hold the whole image as one string, which ran out of memory with a
+    // large JPEG.
+    @Test
+    fun uploadIsLoggedWithoutTheImage() = runTest {
+        server.enqueue(MockResponse(code = 201))
+        server.enqueue(MockResponse(code = 200))
+
+        communicator.uploadImageSource(
+            accessKey = "test-access-key",
+            image = "image-bytes".encodeToByteArray(),
+            format = ImageSourceFormat.PNG,
+            imageSourceId = "floor-plan",
+            name = null,
+            objectFit = null,
+        )
+        // Ktor logs asynchronously: once a later call is logged, the upload would have been too.
+        communicator.removeImageSource("test-access-key", "floor-plan")
+
+        val url = server.url("/rooms/test-access-key/image_sources")
+        val uploadSize = takeRequest().bodySize
+        val request = "REQUEST: $url\nMETHOD: POST\nBODY Content-Type: multipart/form-data"
+        assertTrue(
+            TestLogger.messages.any {
+                it.startsWith(request) && it.endsWith("\nBODY omitted ($uploadSize bytes)")
+            }
+        )
+        // MockWebServer sends "OK" whatever the code.
+        assertTrue(
+            TestLogger.messages.any {
+                it.startsWith("RESPONSE: 201 ") && it.endsWith("\nMETHOD: POST\nFROM: $url")
+            }
+        )
+        awaitCondition("the next call was logged") {
+            TestLogger.messages.any { "METHOD: DELETE" in it }
+        }
+        // Only the two above: Ktor's own log left the upload out.
+        assertEquals(2, TestLogger.messages.count { "METHOD: POST" in it })
+        assertFalse(TestLogger.messages.any { "image-bytes" in it })
+    }
+
+    @Test
+    fun removeImageSourceDeletesItWithItsIdPercentEncoded() = runTest {
+        server.enqueue(MockResponse(code = 200))
+
+        val code = communicator.removeImageSource("test-access-key", "floor plan/1")
+
+        val request = takeRequest()
+        assertEquals(200, code)
+        assertEquals("DELETE", request.method)
+        assertEquals("/rooms/test-access-key/image_sources/floor%20plan%2F1", request.target)
+    }
+
+    @Test
     fun getUserInfoGetsUserAndKeepsSignalingId() = runTest {
         server.enqueue(jsonResponse(body = fixture("user.json")))
 
@@ -561,10 +765,38 @@ class RestCommunicatorTest {
                 URLDecoder.decode(name, "UTF-8") to URLDecoder.decode(value, "UTF-8")
             }
 
+    private class Part(val headers: Headers, val body: ByteArray)
+
+    // The parts of a multipart/form-data body by their name.
+    private fun RecordedRequest.multipartParts(): Map<String, Part> {
+        val contentType = assertNotNull(headers["Content-Type"]?.toMediaTypeOrNull())
+        assertEquals("multipart/form-data", "${contentType.type}/${contentType.subtype}")
+        val boundary = assertNotNull(contentType.parameter("boundary"))
+
+        return MultipartReader(Buffer().write(assertNotNull(body)), boundary).use { reader ->
+            buildMap {
+                while (true) {
+                    val part = reader.nextPart() ?: break
+                    val disposition = part.headers["Content-Disposition"].orEmpty()
+                    val name = assertNotNull(
+                        PART_NAME.find(disposition)?.groupValues?.get(1),
+                        "No name in $disposition"
+                    )
+                    put(name, Part(part.headers, part.body.readByteArray()))
+                }
+            }
+        }
+    }
+
     // Like the API, the response states its content type; Ktor decodes only a JSON one.
     private fun jsonResponse(code: Int = 200, body: String): MockResponse =
         MockResponse(code = code, headers = headersOf("Content-Type", "application/json"), body = body)
 
     private fun fixture(name: String): String =
         checkNotNull(javaClass.getResource("/rest/$name")) { "Missing fixture $name" }.readText()
+
+    private companion object {
+        // name="...", but not the end of filename="...".
+        val PART_NAME = Regex("""(?:^|;)\s*name="([^"]*)"""")
+    }
 }

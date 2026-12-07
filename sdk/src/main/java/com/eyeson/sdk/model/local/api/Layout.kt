@@ -13,8 +13,9 @@ package com.eyeson.sdk.model.local.api
  *                reported back as [MeetingOptions.layoutName].
  * @property map Spots of a custom layout, at most 10, in pixels of the 1280x720 (widescreen) or
  *               1280x960 stream. An empty list is not sent.
- * @property users One entry per spot, in order: a participant's [UserInfo.id], a custom position
- *                 identifier, or `""` for an empty spot. An empty list is not sent.
+ * @property users One entry per spot, in order: a participant's [UserInfo.id], a playback's
+ *                 [Playback.playId], an image source's [ImageSource.imageSourceId], a custom
+ *                 position identifier, or `""` for an empty spot. An empty list is not sent.
  * @property showNames Whether display names are drawn into the video; the API's default is
  *                     `true`. Names in spots narrower than 250 pixels are shortened to initials.
  * @property voiceActivation Whether participants outside the layout are moved into it when they
@@ -45,16 +46,23 @@ public enum class LayoutMode(internal val apiValue: String) {
 }
 
 /**
- * How a video is fitted into its spot of a [Layout.map].
+ * How a video or an image is fitted into its spot.
+ *
+ * Used for a spot of a [Layout.map], where the API's default is [COVER], and for an image
+ * source, see [ImageSource.objectFit] and `EyesonMeeting.setImageSource`/`uploadImageSource`,
+ * where it is [AUTO]. A fitting set for a spot of the layout wins over the image source's own.
  */
 public enum class LayoutFitting(internal val apiValue: String) {
-    /** Fills the spot and crops what doesn't fit. The API's default. */
+    /** Fills the spot and crops what doesn't fit. */
     COVER("cover"),
 
-    /** Shows the whole video and leaves the rest of the spot empty. */
+    /** Shows the whole video or image and leaves the rest of the spot empty. */
     CONTAIN("contain"),
 
-    /** [COVER] or [CONTAIN], depending on the video's aspect ratio. Suits portrait videos. */
+    /**
+     * [COVER] or [CONTAIN], depending on the aspect ratio of the video or image. Suits portrait
+     * videos.
+     */
     AUTO("auto");
 
     internal companion object {

@@ -25,6 +25,7 @@ import com.eyeson.sdk.events.ChatMessageReceived
 import com.eyeson.sdk.events.ConnectionStatisticUpdated
 import com.eyeson.sdk.events.CustomMessageReceived
 import com.eyeson.sdk.events.EyesonEvent
+import com.eyeson.sdk.events.ImageSourcesUpdated
 import com.eyeson.sdk.events.LayoutUpdated
 import com.eyeson.sdk.events.MediaPlayback
 import com.eyeson.sdk.events.MediaPlaybackResponse
@@ -47,7 +48,10 @@ import com.eyeson.sdk.events.StreamingModeChanged
 import com.eyeson.sdk.events.VoiceActivityChanged
 import com.eyeson.sdk.exceptions.internal.FaultyInfoException
 import com.eyeson.sdk.model.api.MeetingDto
+import com.eyeson.sdk.model.local.api.ImageSourceFormat
+import com.eyeson.sdk.model.local.api.ImageSourceResponse
 import com.eyeson.sdk.model.local.api.Layout
+import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.LayoutResponse
 import com.eyeson.sdk.model.local.api.LayoutUpdate
 import com.eyeson.sdk.model.local.api.MeetingInfo
@@ -76,6 +80,7 @@ import com.eyeson.sdk.model.local.call.toLocal
 import com.eyeson.sdk.model.local.datachannel.VoiceActivity
 import com.eyeson.sdk.model.local.meeting.BroadcastUpdateLocal
 import com.eyeson.sdk.model.local.meeting.CustomMessageLocal
+import com.eyeson.sdk.model.local.meeting.ImageSourceUpdateLocal
 import com.eyeson.sdk.model.local.meeting.MeetingLockedLocal
 import com.eyeson.sdk.model.local.meeting.MuteLocalAudioLocal
 import com.eyeson.sdk.model.local.meeting.OptionsUpdateLocal
@@ -594,7 +599,8 @@ public class EyesonMeeting(
                         audio = it.audio ?: false,
                         loopCount = it.loopCount ?: 0
                     )
-                }
+                },
+                imageSources = meetingInfo.imageSources.map { it.toLocal() }
             )
 
             // Nothing suspends between the request and here, so a leave() in the meantime has
@@ -728,6 +734,93 @@ public class EyesonMeeting(
         return restCommunicator.setLayout(accessKey, layout).toLayoutResponse()
     }
 
+    /**
+     * Shows the image at a URL in the meeting's video, in a spot of its own.
+     *
+     * @param url Publicly reachable URL of a PNG, JPEG, WEBP or SVG image.
+     * @param imageSourceId Your own ID for the image source. If the meeting already has an image
+     *                      source with this ID, that one is updated in place instead of adding
+     *                      another. Needed for [removeImageSource], and puts the image into a spot
+     *                      of a custom layout, see [Layout.users]. `null` adds a new image source
+     *                      every time.
+     * @param name Name drawn into the image's spot; `null` for none.
+     * @param objectFit How the image is fitted into its spot, unless the layout sets a fitting for
+     *                  that spot; `null` for the API's default, [LayoutFitting.AUTO].
+     * @param refreshIntervalSeconds How often eyeson reloads the image from [url], in seconds, e.g.
+     *                               for a dashboard or camera stills; `0` never reloads it.
+     * @return The API's answer. [ImageSourceResponse.UNSPECIFIED] if there is no meeting or the
+     *         request got no response.
+     */
+    public suspend fun setImageSource(
+        url: String,
+        imageSourceId: String?,
+        name: String? = null,
+        objectFit: LayoutFitting? = null,
+        @IntRange(from = 0) refreshIntervalSeconds: Int = 0,
+    ): ImageSourceResponse {
+        val accessKey = meeting?.accessKey ?: return ImageSourceResponse.UNSPECIFIED
+        return restCommunicator.setImageSource(
+            accessKey,
+            url,
+            imageSourceId,
+            name,
+            objectFit,
+            refreshIntervalSeconds
+        ).toImageSourceResponse()
+    }
+
+    /**
+     * Shows an image file in the meeting's video, in a spot of its own.
+     *
+     * Like [setImageSource], but uploads the image instead of having eyeson load it from a URL,
+     * e.g. for a file the user picked.
+     *
+     * @param image The content of the image file.
+     * @param format The format of [image]: PNG, JPEG, WEBP or SVG.
+     *               [ImageSourceFormat.fromMimeType] finds it for a MIME type.
+     * @param imageSourceId Your own ID for the image source. If the meeting already has an image
+     *                      source with this ID, that one is updated in place instead of adding
+     *                      another. Needed for [removeImageSource], and puts the image into a spot
+     *                      of a custom layout, see [Layout.users]. `null` adds a new image source
+     *                      every time.
+     * @param name Name drawn into the image's spot; `null` for none.
+     * @param objectFit How the image is fitted into its spot, unless the layout sets a fitting for
+     *                  that spot; `null` for the API's default, [LayoutFitting.AUTO].
+     * @return The API's answer. [ImageSourceResponse.UNSPECIFIED] if there is no meeting or the
+     *         request got no response.
+     */
+    public suspend fun uploadImageSource(
+        image: ByteArray,
+        format: ImageSourceFormat,
+        imageSourceId: String?,
+        name: String? = null,
+        objectFit: LayoutFitting? = null,
+    ): ImageSourceResponse {
+        val accessKey = meeting?.accessKey ?: return ImageSourceResponse.UNSPECIFIED
+        return restCommunicator.uploadImageSource(
+            accessKey,
+            image,
+            format,
+            imageSourceId,
+            name,
+            objectFit
+        ).toImageSourceResponse()
+    }
+
+    /**
+     * Removes an image source from the meeting, no matter who added it.
+     *
+     * @param imageSourceId The [com.eyeson.sdk.model.local.api.ImageSource.imageSourceId] of the
+     *                      image source.
+     * @return The API's answer, e.g. [ImageSourceResponse.NOT_FOUND] if the meeting has no image
+     *         source with this ID. [ImageSourceResponse.UNSPECIFIED] if there is no meeting or the
+     *         request got no response.
+     */
+    public suspend fun removeImageSource(imageSourceId: String): ImageSourceResponse {
+        val accessKey = meeting?.accessKey ?: return ImageSourceResponse.UNSPECIFIED
+        return restCommunicator.removeImageSource(accessKey, imageSourceId).toImageSourceResponse()
+    }
+
     private suspend fun handleWebSocketEvents(
         command: LocalBaseCommand,
         frontCamera: Boolean,
@@ -825,6 +918,10 @@ public class EyesonMeeting(
                     )
                 }
                 emitEyesonEvent(MediaPlayback(event))
+            }
+
+            is ImageSourceUpdateLocal -> {
+                emitEyesonEvent(ImageSourcesUpdated(command.imageSources))
             }
 
             is BroadcastUpdateLocal -> {
@@ -984,7 +1081,8 @@ public class EyesonMeeting(
             activeBroadcasts = BroadcastUpdateDto("", meetingInfo.broadcasts).toLocal().toLocal(),
             snapshots = SnapshotUpdateDto("", meetingInfo.snapshots).toLocal().toLocal(),
             meetingOptions = meetingInfo.options.toLocal(),
-            playbacks = playbacks
+            playbacks = playbacks,
+            imageSources = meetingInfo.imageSources.map { it.toLocal() }
         )
     }
 
@@ -1403,6 +1501,9 @@ public class EyesonMeeting(
 
     private fun Int?.toLayoutResponse(): LayoutResponse =
         this?.let { LayoutResponse.fromResponseCode(it) } ?: LayoutResponse.UNSPECIFIED
+
+    private fun Int?.toImageSourceResponse(): ImageSourceResponse =
+        this?.let { ImageSourceResponse.fromResponseCode(it) } ?: ImageSourceResponse.UNSPECIFIED
 
     private fun Int?.toMediaPlaybackResponse(): MediaPlaybackResponse =
         this?.let { MediaPlaybackResponse.fromResponseCode(it) }

@@ -7,6 +7,7 @@ internal enum class MeetingMessagesIncomingTypes(val type: String) {
     CHAT("chat"),
     SNAPSHOT_UPDATE("snapshot_update"),
     PLAYBACK_UPDATE("playback_update"),
+    IMAGE_SOURCE_UPDATE("image_source_update"),
     RECORDING_UPDATE("recording_update"),
     BROADCASTS_UPDATE("broadcasts_update"),
     MUTE_LOCAL_AUDIO("stfu"),

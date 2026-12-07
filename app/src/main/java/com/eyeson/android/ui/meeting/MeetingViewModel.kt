@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraCharacteristics.LENS_FACING
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity.CAMERA_SERVICE
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import com.eyeson.sdk.events.ChatMessageReceived
 import com.eyeson.sdk.events.ConnectionStatisticUpdated
 import com.eyeson.sdk.events.CustomMessageReceived
 import com.eyeson.sdk.events.EyesonEvent
+import com.eyeson.sdk.events.ImageSourcesUpdated
 import com.eyeson.sdk.events.LayoutUpdated
 import com.eyeson.sdk.events.MediaPlayback
 import com.eyeson.sdk.events.MediaPlaybackResponse
@@ -67,6 +69,8 @@ import com.eyeson.sdk.events.UserLeft
 import com.eyeson.sdk.events.UserListUpdated
 import com.eyeson.sdk.events.VideoSourceUpdated
 import com.eyeson.sdk.events.VoiceActivityChanged
+import com.eyeson.sdk.model.local.api.ImageSource
+import com.eyeson.sdk.model.local.api.ImageSourceFormat
 import com.eyeson.sdk.model.local.api.Layout
 import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.LayoutMode
@@ -87,6 +91,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -98,6 +103,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.webrtc.VideoSink
 import timber.log.Timber
 import java.util.Date
@@ -153,7 +159,8 @@ class MeetingViewModel @AssistedInject constructor(
                         "MeetingJoining: accessKey: $accessKey;  name $name; startedAt $startedAt; user $user; " +
                                 "locked $locked; guestToke $guestToken; guestLink $guestLink; activeRecording " +
                                 "$activeRecording; activeBroadcasts $activeBroadcasts; snapshots $snapshots;" +
-                                " meetingOptions $meetingOptions, playbacks $playbacks"
+                                " meetingOptions $meetingOptions, playbacks $playbacks, " +
+                                "imageSources $imageSources"
                     )
                 }
                 meetingState.value = MeetingState.Connecting
@@ -166,6 +173,7 @@ class MeetingViewModel @AssistedInject constructor(
                         .takeIf { playback.replacementId == null }
                 }
                 _layoutSettings.update { it.withPlaybacks(playbacks) }
+                showImageSources(event.meetingInfo.imageSources)
             }
 
             is MeetingJoined -> {
@@ -312,6 +320,11 @@ class MeetingViewModel @AssistedInject constructor(
                 addEvent("SnapshotUpdated: snapshots ${event.snapshots}")
             }
 
+            is ImageSourcesUpdated -> {
+                addEvent("ImageSourcesUpdated: imageSources ${event.imageSources}")
+                showImageSources(event.imageSources)
+            }
+
             is ConnectionStatisticUpdated -> {
                 // NOTE: omitted to reduce clutter
 //                addEvent("ConnectionStatisticUpdated: statistic ${event.statistic}")
@@ -334,7 +347,7 @@ class MeetingViewModel @AssistedInject constructor(
             is UserLeft -> {
                 addEvent("UserLeft: users ${event.users}")
                 val left = event.users.map { it.id }
-                _layoutSettings.update { it.withoutParticipants(left) }
+                _layoutSettings.update { it.withoutSources(left) }
             }
 
             is UserListUpdated -> {
@@ -454,6 +467,13 @@ class MeetingViewModel @AssistedInject constructor(
 
     private val _recordingActive = MutableStateFlow(false)
     val recordingActive: StateFlow<Boolean> = _recordingActive.asStateFlow()
+
+    private val _imageSources = MutableStateFlow<List<ImageSource>>(emptyList())
+    val imageSources: StateFlow<List<ImageSource>> = _imageSources.asStateFlow()
+
+    // Whether an image source request is waiting for the API's answer. Only one runs at a time.
+    private val _imageSourceBusy = MutableStateFlow(false)
+    val imageSourceBusy: StateFlow<Boolean> = _imageSourceBusy.asStateFlow()
 
     // Only the resolutions matching the aspect ratio of the meeting are offered. The SDK bounds
     // the two modes differently, so a 4:3 resolution in a widescreen meeting would silently be
@@ -1051,6 +1071,154 @@ class MeetingViewModel @AssistedInject constructor(
         }
     }
 
+    /** Lists the image sources in the meeting now, and offers them for the layout's spots. */
+    private fun showImageSources(imageSources: List<ImageSource>) {
+        _imageSources.value = imageSources
+        val placeable = imageSources.mapNotNull { LayoutImageSource.of(it.imageSourceId, it.name) }
+        _layoutSettings.update { it.withImageSources(placeable) }
+    }
+
+    /**
+     * Shows the image at [url] in the meeting, or updates the image source with [imageSourceId].
+     * Logs the API's answer; the image sources then in the meeting arrive as
+     * [ImageSourcesUpdated].
+     *
+     * @param onSuccess Called on the main thread once the API has accepted the request; not if it
+     *                  wasn't sent or failed.
+     */
+    fun setImageSource(
+        url: String,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting,
+        refreshIntervalSeconds: Int,
+        onSuccess: () -> Unit,
+    ) {
+        requestImageSource("setImageSource") {
+            val response = eyesonMeeting.setImageSource(
+                url = url,
+                imageSourceId = imageSourceId,
+                name = name,
+                objectFit = objectFit,
+                refreshIntervalSeconds = refreshIntervalSeconds
+            )
+            addEvent(
+                "setImageSource: $imageSourceId; url $url; imageSourceResponse $response",
+                error = !response.isSuccessful()
+            )
+            if (response.isSuccessful()) {
+                onSuccess()
+            }
+        }
+    }
+
+    /**
+     * Uploads the image file at [uri], e.g. one the user picked, like [setImageSource] does with
+     * a URL. A file in a format eyeson doesn't take or one that can't be read is logged as an error
+     * instead. Whether a file is too large is up to eyeson, whose answer is logged.
+     *
+     * @param onSuccess Called on the main thread once the API has accepted the upload; not if it
+     *                  wasn't sent or failed.
+     */
+    fun uploadImageSource(
+        uri: Uri,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting,
+        onSuccess: () -> Unit,
+    ) {
+        requestImageSource("uploadImageSource") {
+            val image = when (val picked = readImage(uri)) {
+                is PickedImage.Read -> picked
+
+                is PickedImage.Unsupported -> {
+                    addEvent(
+                        "uploadImageSource: $imageSourceId; not a supported image: " +
+                                picked.mimeType,
+                        error = true
+                    )
+                    return@requestImageSource
+                }
+
+                is PickedImage.Unreadable -> {
+                    addEvent(
+                        "uploadImageSource: $imageSourceId; the file can't be read: " +
+                                picked.reason,
+                        error = true
+                    )
+                    return@requestImageSource
+                }
+            }
+            val response = eyesonMeeting.uploadImageSource(
+                image = image.bytes,
+                format = image.format,
+                imageSourceId = imageSourceId,
+                name = name,
+                objectFit = objectFit
+            )
+            addEvent(
+                "uploadImageSource: $imageSourceId; ${image.format}, ${image.bytes.size} bytes; " +
+                        "imageSourceResponse $response",
+                error = !response.isSuccessful()
+            )
+            if (response.isSuccessful()) {
+                onSuccess()
+            }
+        }
+    }
+
+    /** Reads the image file at [uri]. */
+    private suspend fun readImage(uri: Uri): PickedImage = withContext(Dispatchers.IO) {
+        val contentResolver = application.contentResolver
+        try {
+            val mimeType = contentResolver.getType(uri)
+            val format = ImageSourceFormat.fromMimeType(mimeType)
+                ?: return@withContext PickedImage.Unsupported(mimeType)
+
+            val input = contentResolver.openInputStream(uri)
+                ?: return@withContext PickedImage.Unreadable("no content")
+            PickedImage.Read(input.use { it.readBytes() }, format)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "readImage: reading the picked file failed")
+            // Only the type: the message may contain the file's path.
+            PickedImage.Unreadable(e::class.simpleName ?: "error")
+        }
+    }
+
+    /**
+     * Removes the image source with [imageSourceId] and logs the API's answer; the removal arrives
+     * as [ImageSourcesUpdated].
+     */
+    fun removeImageSource(imageSourceId: String) {
+        requestImageSource("removeImageSource") {
+            val response = eyesonMeeting.removeImageSource(imageSourceId)
+            addEvent(
+                "removeImageSource: $imageSourceId; imageSourceResponse $response",
+                error = !response.isSuccessful()
+            )
+        }
+    }
+
+    /**
+     * Runs [request] unless another image source request is still running. The UI doesn't offer
+     * one meanwhile, see [imageSourceBusy], so that is only logged.
+     */
+    private fun requestImageSource(name: String, request: suspend () -> Unit) {
+        if (!_imageSourceBusy.compareAndSet(expect = false, update = true)) {
+            addEvent("$name: not sent, another image source request is still running", true)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                request()
+            } finally {
+                _imageSourceBusy.value = false
+            }
+        }
+    }
+
     fun sendChatMessage(message: String) {
         eyesonMeeting.sendChatMessage(message)
     }
@@ -1196,6 +1364,13 @@ class MeetingViewModel @AssistedInject constructor(
     }
 
 
+    /** What reading a picked image file gave. */
+    private sealed interface PickedImage {
+        class Read(val bytes: ByteArray, val format: ImageSourceFormat) : PickedImage
+        class Unsupported(val mimeType: String?) : PickedImage
+        class Unreadable(val reason: String) : PickedImage
+    }
+
     companion object {
         const val PERMALINK_GUEST_POLLING_INTERVAL_MILLIS = 5_000L
     }
@@ -1325,12 +1500,14 @@ sealed interface LayoutSelection {
  * @property widescreen Which of a preset's maps the meeting uses.
  * @property available Whether the meeting allows layout changes.
  * @property playbacks The playbacks running in the meeting that can be put into a spot.
+ * @property imageSources The image sources in the meeting that can be put into a spot.
  * @property assignment Who is in which spot of the selected preset, as `Layout.users` takes it:
- *                      a participant's id, a playback's `playId`, or `""` for an empty spot.
+ *                      a participant's id, a playback's `playId`, an image source's
+ *                      `imageSourceId`, or `""` for an empty spot.
  * @property selection What was tapped first in the editor; `null` if nothing is waiting for a
  *                     second tap.
- * @property fillAutomatically Whether eyeson puts the remaining participants into the spots left
- *                             empty.
+ * @property fillAutomatically Whether eyeson puts the remaining participants, videos and images
+ *                             into the spots left empty.
  * @property showNames Whether the video shows the participants' names.
  * @property voiceActivation Whether the spots follow who is speaking.
  */
@@ -1339,6 +1516,7 @@ data class LayoutSettingsState(
     val widescreen: Boolean = false,
     val available: Boolean = true,
     val playbacks: List<LayoutPlayback> = emptyList(),
+    val imageSources: List<LayoutImageSource> = emptyList(),
     val assignment: List<String> = emptyList(),
     val selection: LayoutSelection? = null,
     val fillAutomatically: Boolean = true,
@@ -1389,19 +1567,35 @@ data class LayoutSettingsState(
         else -> this
     }
 
-    /** Empties the spots of participants who left the meeting, or of playbacks that ended. */
-    fun withoutParticipants(userIds: Collection<String>): LayoutSettingsState = copy(
-        assignment = assignment.map { if (it in userIds) "" else it },
+    /**
+     * Empties the spots of participants who left the meeting, of playbacks that ended, or of
+     * image sources that were removed.
+     */
+    fun withoutSources(ids: Collection<String>): LayoutSettingsState = copy(
+        assignment = assignment.map { if (it in ids) "" else it },
         selection = selection.takeUnless {
-            it is LayoutSelection.Participant && it.userId in userIds
+            it is LayoutSelection.Participant && it.userId in ids
         }
     )
 
     /** Offers [running] for the spots and empties the spots of the playbacks that ended. */
-    fun withPlaybacks(running: List<LayoutPlayback>): LayoutSettingsState {
-        val runningIds = running.map { it.playId }.toSet()
-        val ended = playbacks.map { it.playId }.filterNot { it in runningIds }
-        return withoutParticipants(ended).copy(playbacks = running)
+    fun withPlaybacks(running: List<LayoutPlayback>): LayoutSettingsState =
+        withoutGone(
+            before = playbacks.map { it.playId },
+            now = running.map { it.playId }
+        ).copy(playbacks = running)
+
+    /** Offers [present] for the spots and empties the spots of the image sources removed. */
+    fun withImageSources(present: List<LayoutImageSource>): LayoutSettingsState =
+        withoutGone(
+            before = imageSources.map { it.imageSourceId },
+            now = present.map { it.imageSourceId }
+        ).copy(imageSources = present)
+
+    /** Empties the spots of the ids in [before] that are not in [now] any more. */
+    private fun withoutGone(before: List<String>, now: List<String>): LayoutSettingsState {
+        val nowIds = now.toSet()
+        return withoutSources(before.filterNot { it in nowIds })
     }
 }
 
@@ -1416,6 +1610,25 @@ data class LayoutPlayback(val playId: String, val name: String?) {
         /** `null` for a playback without a `playId`, which a layout can't refer to. */
         fun of(playId: String?, name: String?): LayoutPlayback? =
             playId?.takeIf { it.isNotEmpty() }?.let { LayoutPlayback(it, name) }
+    }
+}
+
+/**
+ * An image source that can be put into a spot of a layout like a participant.
+ *
+ * @property imageSourceId Its `imageSourceId`, which `Layout.users` takes for its spot.
+ * @property name Its name, `null` if it has none.
+ */
+data class LayoutImageSource(val imageSourceId: String, val name: String?) {
+    companion object {
+        /**
+         * `null` for an image source without an ID, which a layout can't refer to. A blank name
+         * counts as none.
+         */
+        fun of(imageSourceId: String?, name: String?): LayoutImageSource? =
+            imageSourceId?.takeIf { it.isNotEmpty() }?.let { id ->
+                LayoutImageSource(id, name?.takeIf { it.isNotBlank() })
+            }
     }
 }
 

@@ -16,4 +16,5 @@ public data class MeetingInfoInitial(
     val snapshots: SnapshotUpdate?,
     val meetingOptions: MeetingOptions,
     val playbacks: List<PlaybackInitial>,
+    val imageSources: List<ImageSource>,
 )

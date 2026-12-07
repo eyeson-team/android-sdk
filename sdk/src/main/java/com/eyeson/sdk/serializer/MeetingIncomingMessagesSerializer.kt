@@ -5,6 +5,7 @@ import com.eyeson.sdk.model.meeting.base.UnknownMessageDto
 import com.eyeson.sdk.model.meeting.incoming.BroadcastUpdateDto
 import com.eyeson.sdk.model.meeting.incoming.ChatIncomingDto
 import com.eyeson.sdk.model.meeting.incoming.CustomMessageDto
+import com.eyeson.sdk.model.meeting.incoming.ImageSourceUpdateDto
 import com.eyeson.sdk.model.meeting.incoming.MeetingLockedDto
 import com.eyeson.sdk.model.meeting.incoming.MeetingMessagesIncomingTypes
 import com.eyeson.sdk.model.meeting.incoming.MuteLocalAudioDto
@@ -29,6 +30,7 @@ internal object MeetingIncomingMessagesSerializer :
             MeetingMessagesIncomingTypes.CHAT.type -> ChatIncomingDto.serializer()
             MeetingMessagesIncomingTypes.SNAPSHOT_UPDATE.type -> SnapshotUpdateDto.serializer()
             MeetingMessagesIncomingTypes.PLAYBACK_UPDATE.type -> PlaybackUpdateDto.serializer()
+            MeetingMessagesIncomingTypes.IMAGE_SOURCE_UPDATE.type -> ImageSourceUpdateDto.serializer()
             MeetingMessagesIncomingTypes.RECORDING_UPDATE.type -> RecordingUpdateDto.serializer()
             MeetingMessagesIncomingTypes.BROADCASTS_UPDATE.type -> BroadcastUpdateDto.serializer()
             MeetingMessagesIncomingTypes.MUTE_LOCAL_AUDIO.type -> MuteLocalAudioDto.serializer()
