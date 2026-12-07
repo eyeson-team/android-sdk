@@ -2,6 +2,7 @@ package com.eyeson.sdk.network
 
 import app.cash.turbine.test
 import com.eyeson.sdk.di.NetworkModule
+import com.eyeson.sdk.model.local.api.ImageSource
 import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.LayoutMode
 import com.eyeson.sdk.model.local.api.LayoutUpdate
@@ -11,6 +12,7 @@ import com.eyeson.sdk.model.local.api.toLayoutUpdate
 import com.eyeson.sdk.model.local.base.LocalBaseCommand
 import com.eyeson.sdk.model.local.meeting.BroadcastUpdateLocal
 import com.eyeson.sdk.model.local.meeting.CustomMessageLocal
+import com.eyeson.sdk.model.local.meeting.ImageSourceUpdateLocal
 import com.eyeson.sdk.model.local.meeting.MeetingLockedLocal
 import com.eyeson.sdk.model.local.meeting.MuteLocalAudioLocal
 import com.eyeson.sdk.model.local.meeting.OptionsUpdateLocal
@@ -193,6 +195,76 @@ class MeetingMessagesTest {
                 loopCount = 0
             ),
             playback
+        )
+    }
+
+    @Test
+    fun imageSourceUpdateMapsEveryFieldAndNothingOnceTheLastWasRemoved() = runTest {
+        assertEquals(
+            listOf(
+                ImageSourceUpdateLocal(
+                    listOf(
+                        ImageSource(
+                            imageSourceId = "demo-image",
+                            name = "Demo",
+                            url = "https://media.example.test/images/demo-image.png",
+                            contentType = "image/png",
+                            // Sent uppercase.
+                            objectFit = LayoutFitting.AUTO,
+                            refreshIntervalSeconds = 0
+                        )
+                    )
+                ),
+                ImageSourceUpdateLocal(emptyList())
+            ),
+            receiveAll(
+                meetingFixture("image_source_update"),
+                """{"type":"image_source_update","image_sources":[]}"""
+            )
+        )
+    }
+
+    @Test
+    fun imageSourceUpdateMapsTheObjectFitInEitherCaseAndTheRefreshInterval() = runTest {
+        // The interval also as a decimal, which a JSON encoder may write for a whole number.
+        val variants = listOf("COVER" to "30", "contain" to "30.0", "STRETCH" to "29.6")
+            .map { (objectFit, refreshInterval) ->
+                meetingFixture("image_source_update")
+                    .replacing("\"object_fit\": \"AUTO\"", "\"object_fit\": \"$objectFit\"")
+                    .replacing(
+                        "\"refresh_interval\": null",
+                        "\"refresh_interval\": $refreshInterval"
+                    )
+            }
+
+        val imageSources = receiveAll(*variants.toTypedArray()).map {
+            assertIs<ImageSourceUpdateLocal>(it).imageSources.single()
+        }
+
+        // An unknown fitting keeps the image source.
+        assertEquals(
+            listOf(LayoutFitting.COVER, LayoutFitting.CONTAIN, null),
+            imageSources.map { it.objectFit }
+        )
+        assertEquals(listOf(30, 30, 30), imageSources.map { it.refreshIntervalSeconds })
+    }
+
+    @Test
+    fun imageSourceWithoutOptionalFieldsGetsDefaults() = runTest {
+        val imageSource = assertIs<ImageSourceUpdateLocal>(
+            receive("""{"type":"image_source_update","image_sources":[{}]}""")
+        ).imageSources.single()
+
+        assertEquals(
+            ImageSource(
+                imageSourceId = null,
+                name = null,
+                url = null,
+                contentType = null,
+                objectFit = null,
+                refreshIntervalSeconds = 0
+            ),
+            imageSource
         )
     }
 

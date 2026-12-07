@@ -44,6 +44,7 @@ fun EyesonDemoTextField(
     label: String = "",
     value: String = "",
     clearable: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val coroutineScope = rememberCoroutineScope()
@@ -81,7 +82,7 @@ fun EyesonDemoTextField(
         ),
         keyboardOptions =
         KeyboardOptions(
-            keyboardType = KeyboardType.Text,
+            keyboardType = keyboardType,
             imeAction = ImeAction.Done
         ),
         keyboardActions = KeyboardActions(onDone = {

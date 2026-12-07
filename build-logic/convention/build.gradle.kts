@@ -36,3 +36,10 @@ gradlePlugin {
         }
     }
 }
+
+// Android Studio's "Clean and Assemble Project with Tests" runs clean and testClasses of this
+// included build together. Gradle then treats clean and compileTestKotlin as conflicting and
+// starts neither ("Unable to make progress running work"); an explicit order breaks the tie.
+tasks.named("compileTestKotlin") {
+    mustRunAfter(tasks.named("clean"))
+}

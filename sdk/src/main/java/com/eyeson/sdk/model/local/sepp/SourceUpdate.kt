@@ -11,9 +11,12 @@ internal data class SourceUpdate(
     val presenter: Int?
 ) : LocalBaseCommand {
 
-    /** The sources that are participants, not playbacks: the IDs to look up for the event. */
+    /**
+     * The sources that are participants, not playbacks or image sources: the IDs to look up for
+     * the event.
+     */
     val participantIds: List<String>
-        get() = sources.filterNot(::isPlayback).distinct()
+        get() = sources.filterNot { isPlayback(it) || isImageSource(it) }.distinct()
 
     /**
      * The event for this update. [users] holds the participants of [participantIds] that could be
@@ -33,6 +36,11 @@ internal data class SourceUpdate(
         /** Marks the sources that are playbacks, not participants. */
         const val VIDEO_PLAYBACK_PREFIX = "media-"
 
+        /** Marks the sources that are image sources, not participants. */
+        const val IMAGE_SOURCE_PREFIX = "image-"
+
         fun isPlayback(sourceId: String): Boolean = sourceId.startsWith(VIDEO_PLAYBACK_PREFIX)
+
+        fun isImageSource(sourceId: String): Boolean = sourceId.startsWith(IMAGE_SOURCE_PREFIX)
     }
 }

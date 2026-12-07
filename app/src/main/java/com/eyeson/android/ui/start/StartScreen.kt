@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.windowInsetsEndWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
@@ -204,7 +205,7 @@ private fun StartScreen(
                         }
                     },
                     contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(size = 6.dp),
                     enabled = (uiState.canConnect && selectedTab == 0) || (uiState.canConnectPermalink && selectedTab == 1),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -361,7 +362,7 @@ private fun DefaultConnect(
             onClick = {
                 onScanClicked()
             },
-            shape = MaterialTheme.shapes.small,
+            shape = RoundedCornerShape(size = 6.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
             modifier = Modifier
@@ -460,6 +461,7 @@ private fun PermissionsDialog(modifier: Modifier = Modifier) {
         },
         confirmButton = {
             Button(
+                shape = RoundedCornerShape(size = 6.dp),
                 onClick = {
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                         data = ("package:" + context.packageName).toUri()

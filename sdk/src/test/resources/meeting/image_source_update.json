@@ -1,0 +1,13 @@
+{
+  "type": "image_source_update",
+  "image_sources": [
+    {
+      "image_source_id": "demo-image",
+      "name": "Demo",
+      "content_type": "image/png",
+      "object_fit": "AUTO",
+      "url": "https://media.example.test/images/demo-image.png",
+      "refresh_interval": null
+    }
+  ]
+}

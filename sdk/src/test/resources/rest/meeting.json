@@ -50,7 +50,16 @@
     "background_color": "#121212"
   },
   "playbacks": [],
-  "image_sources": [],
+  "image_sources": [
+    {
+      "image_source_id": "live-dashboard",
+      "name": "Live Dashboard",
+      "content_type": "image/png",
+      "object_fit": "CONTAIN",
+      "url": "https://media.example.test/images/dashboard.png",
+      "refresh_interval": 30
+    }
+  ],
   "presentation": null,
   "broadcasts": [],
   "recording": null,

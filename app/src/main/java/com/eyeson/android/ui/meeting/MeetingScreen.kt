@@ -3,10 +3,12 @@ package com.eyeson.android.ui.meeting
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -88,6 +90,9 @@ import com.eyeson.android.ui.theme.EyesonDemoTheme
 import com.eyeson.android.ui.theme.OverlayMenuHorizontalShape
 import com.eyeson.android.ui.theme.OverlayMenuVerticalShape
 import com.eyeson.sdk.events.CallTerminationReason
+import com.eyeson.sdk.model.local.api.ImageSource
+import com.eyeson.sdk.model.local.api.ImageSourceFormat
+import com.eyeson.sdk.model.local.api.LayoutFitting
 import com.eyeson.sdk.model.local.api.UserInfo
 import com.eyeson.sdk.options.Resolution16by9
 import com.eyeson.sdk.options.ScreenShareMaxResolution
@@ -133,6 +138,8 @@ fun MeetingRout(
     val videoSettings by viewModel.videoSettings.collectAsStateWithLifecycle()
     val screenShareSettings by viewModel.screenShareSettings.collectAsStateWithLifecycle()
     val layoutSettings by viewModel.layoutSettings.collectAsStateWithLifecycle()
+    val imageSources by viewModel.imageSources.collectAsStateWithLifecycle()
+    val imageSourceBusy by viewModel.imageSourceBusy.collectAsStateWithLifecycle()
 
     val window = context.findActivity().window
     val windowInsetsController =
@@ -364,6 +371,22 @@ fun MeetingRout(
         onLayoutShowNamesChange = { viewModel.setLayoutShowNames(it) },
         onLayoutVoiceActivationChange = { viewModel.setLayoutVoiceActivation(it) },
         applyLayout = { viewModel.applyLayout() },
+        imageSources = imageSources,
+        imageSourceBusy = imageSourceBusy,
+        setImageSource = { url, imageSourceId, name, objectFit, refreshIntervalSeconds, onSuccess ->
+            viewModel.setImageSource(
+                url,
+                imageSourceId,
+                name,
+                objectFit,
+                refreshIntervalSeconds,
+                onSuccess
+            )
+        },
+        uploadImageSource = { uri, imageSourceId, name, objectFit, onSuccess ->
+            viewModel.uploadImageSource(uri, imageSourceId, name, objectFit, onSuccess)
+        },
+        removeImageSource = { viewModel.removeImageSource(it) },
         modifier = modifier,
 
         )
@@ -424,6 +447,24 @@ fun MeetingScreen(
     onLayoutShowNamesChange: (Boolean) -> Unit,
     onLayoutVoiceActivationChange: (Boolean) -> Unit,
     applyLayout: () -> Unit,
+    imageSources: List<ImageSource>,
+    imageSourceBusy: Boolean,
+    setImageSource: (
+        url: String,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting,
+        refreshIntervalSeconds: Int,
+        onSuccess: () -> Unit,
+    ) -> Unit,
+    uploadImageSource: (
+        uri: Uri,
+        imageSourceId: String?,
+        name: String?,
+        objectFit: LayoutFitting,
+        onSuccess: () -> Unit,
+    ) -> Unit,
+    removeImageSource: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
 
@@ -453,8 +494,41 @@ fun MeetingScreen(
         mutableStateOf(true)
     }
 
+    var imageSourceForm by rememberSaveable(stateSaver = ImageSourceForm.Saver) {
+        mutableStateOf(ImageSourceForm(url = DEMO_IMAGE_URL))
+    }
+    var imageSourceFormOpen by rememberSaveable { mutableStateOf(false) }
+
+    // Once the API has accepted [sent], the form moves on to the next image source and the image
+    // sources sheet closes, unless another sheet was opened meanwhile. If it isn't accepted, the
+    // form stays as it was sent, to try again.
+    val onImageSourceAccepted = { sent: ImageSourceForm ->
+        imageSourceForm = imageSourceForm.nextAfter(sent)
+        imageSourceFormOpen = false
+        if (whatIsOpen == SETTINGS_IMAGE_SOURCES) {
+            whatIsOpen = SETTINGS_DEFAULT
+            open = false
+        }
+    }
+
     val context = LocalContext.current
     val resources = LocalResources.current
+
+    // The system file picker needs no permission. The upload takes the form as it is when the
+    // file was picked.
+    val pickImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val form = imageSourceForm
+            uploadImageSource(
+                uri,
+                form.imageSourceIdOrNull,
+                form.nameOrNull,
+                form.objectFit
+            ) { onImageSourceAccepted(form) }
+        }
+    }
     val windowSizeClass = rememberWindowSizeClass()
     val isWideLayout = windowSizeClass.minWidthDp > windowSizeClass.minHeightDp
 
@@ -698,6 +772,49 @@ fun MeetingScreen(
                 )
             }
 
+            SETTINGS_IMAGE_SOURCES -> {
+                ImageSourceSettings(
+                    visible = open,
+                    onClose = {
+                        whatIsOpen = SETTINGS_DEFAULT
+                        open = false
+                    },
+                    imageSources = imageSources,
+                    busy = imageSourceBusy,
+                    form = imageSourceForm,
+                    onFormChange = { imageSourceForm = it },
+                    formOpen = imageSourceFormOpen,
+                    onFormOpenChange = { imageSourceFormOpen = it },
+                    onEdit = { imageSourceForm = imageSourceForm.editing(it) },
+                    onRemove = removeImageSource,
+                    onSubmit = {
+                        val form = imageSourceForm
+                        if (form.fromFile) {
+                            try {
+                                pickImageLauncher.launch(IMAGE_SOURCE_MIME_TYPES)
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(
+                                    context,
+                                    resources.getString(R.string.image_source_no_picker),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        } else {
+                            setImageSource(
+                                form.url.trim(),
+                                form.imageSourceIdOrNull,
+                                form.nameOrNull,
+                                form.objectFit,
+                                form.refreshIntervalSecondsOrZero
+                            ) { onImageSourceAccepted(form) }
+                        }
+                    },
+                    horizontalContentRatio = horizontal,
+                    verticalContentRatio = vertical,
+                    contentShape = overlayMenuShape,
+                )
+            }
+
             SETTINGS_VIDEO -> {
                 VideoSettings(
                     visible = open,
@@ -779,6 +896,10 @@ fun MeetingScreen(
                     },
                     isVideoPlaying = videoPlaybackSelectable != null,
                     stopVideoPlayback = stopVideoPlayback,
+                    showImageSources = {
+                        imageSourceFormOpen = false
+                        whatIsOpen = SETTINGS_IMAGE_SOURCES
+                    },
                     muteAll = {
                         muteAll()
                         Toast.makeText(
@@ -1202,6 +1323,11 @@ fun SettingsScreenPreview() {
             onLayoutShowNamesChange = {/*NOOP*/ },
             onLayoutVoiceActivationChange = {/*NOOP*/ },
             applyLayout = {/*NOOP*/ },
+            imageSources = emptyList(),
+            imageSourceBusy = false,
+            setImageSource = { _, _, _, _, _, _ -> /*NOOP*/ },
+            uploadImageSource = { _, _, _, _, _ -> /*NOOP*/ },
+            removeImageSource = {/*NOOP*/ },
         )
     }
 }
@@ -1213,6 +1339,7 @@ private const val SETTINGS_VIDEO_PLAYBACK = 3
 private const val SETTINGS_SCREEN_SHARE = 4
 private const val SETTINGS_VIDEO = 5
 private const val SETTINGS_LAYOUT = 6
+private const val SETTINGS_IMAGE_SOURCES = 7
 
 private const val SCREEN_SHARE_NOTIFICATION_ID = 42
 private const val SCREEN_SHARE_CHANNEL_ID = "7"
@@ -1221,3 +1348,9 @@ private const val SCREEN_SHARE_CHANNEL_NAME = "Screen share active"
 
 private const val DEMO_VIDEO_URL =
     "https://s3.eu-west-1.amazonaws.com/eyeson.team.mediainject/eyeson-1950.webm"
+
+private const val DEMO_IMAGE_URL =
+    "https://docs.eyeson.com/img/examples/background_example.png"
+
+// Every format eyeson takes, so the picker only offers files that can be uploaded.
+private val IMAGE_SOURCE_MIME_TYPES = ImageSourceFormat.entries.map { it.mimeType }.toTypedArray()

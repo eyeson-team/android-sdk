@@ -12,13 +12,31 @@ import kotlin.test.assertNull
 class SourceUpdateTest {
 
     @Test
-    fun `participantIds leaves out playbacks and duplicates`() {
+    fun `participantIds leaves out playbacks, image sources and duplicates`() {
         val update = sourceUpdate(
-            sources = listOf("a", "media-1", "b", "a", "media-2"),
+            sources = listOf("a", "media-1", "b", "image-1", "a", "media-2"),
             videSources = emptyList(),
         )
 
         assertEquals(listOf("a", "b"), update.participantIds)
+    }
+
+    @Test
+    fun `visible image sources are neither users nor playbacks`() {
+        val update = sourceUpdate(
+            sources = listOf("a", "image-1", "media-1"),
+            videSources = listOf(1, 0, 2),
+            desktopStreamingId = 1,
+        )
+
+        assertEquals(
+            VideoSourceUpdated(
+                visibleUsers = listOf(user("a")),
+                visiblePlaybackIds = listOf("media-1"),
+                presenter = null,
+            ),
+            update.toVideoSourceUpdated(mapOf("a" to user("a"))),
+        )
     }
 
     @Test

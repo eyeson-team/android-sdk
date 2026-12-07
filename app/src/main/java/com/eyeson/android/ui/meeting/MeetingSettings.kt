@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.requiredHeightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +59,7 @@ fun MeetingSettings(
     showVideoPlayback: () -> Unit,
     isVideoPlaying: Boolean,
     stopVideoPlayback: () -> Unit,
+    showImageSources: () -> Unit,
     muteAll: () -> Unit,
     showAudioSettings: () -> Unit,
     showVideoSettings: () -> Unit,
@@ -119,6 +120,11 @@ fun MeetingSettings(
                     } else {
                         showVideoPlayback
                     }
+                )
+                SettingsTextButton(
+                    title = stringResource(id = R.string.image_sources),
+                    buttonText = stringResource(id = R.string.change),
+                    onClick = showImageSources
                 )
 
                 SettingsTextButton(
@@ -251,6 +257,7 @@ fun EventLog(
                 HorizontalDivider()
                 Row(modifier = Modifier.padding(top = 16.dp)) {
                     OutlinedButton(
+                        shape = RoundedCornerShape(size = 6.dp),
                         onClick = onClear,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
@@ -266,6 +273,7 @@ fun EventLog(
                         )
                     }
                     Button(
+                        shape = RoundedCornerShape(size = 6.dp),
                         onClick = onCopy,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                         modifier = Modifier
@@ -344,6 +352,7 @@ fun VideoPlayback(
                     showDivider = false,
                 )
                 Button(
+                    shape = RoundedCornerShape(size = 6.dp),
                     onClick = {
                         onPlay(replaceOwnVideo)
                     },
@@ -352,8 +361,7 @@ fun VideoPlayback(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color.White)
-                        .padding(16.dp)
-                        .padding(end = 16.dp)
+                        .padding(top = 8.dp, bottom = 16.dp, end = 16.dp)
                 ) {
                     Text(
                         text = stringResource(id = R.string.play).uppercase()
@@ -449,6 +457,7 @@ fun VideoSettings(
                 }
                 Row(modifier = Modifier.padding(top = 16.dp, bottom = 16.dp)) {
                     OutlinedButton(
+                        shape = RoundedCornerShape(size = 6.dp),
                         onClick = reset,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                         modifier = Modifier
@@ -458,6 +467,7 @@ fun VideoSettings(
                         Text(text = stringResource(id = R.string.reset).uppercase())
                     }
                     Button(
+                        shape = RoundedCornerShape(size = 6.dp),
                         onClick = apply,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                         modifier = Modifier
@@ -560,6 +570,7 @@ fun ScreenShareSettings(
                 }
                 Row(modifier = Modifier.padding(top = 16.dp, bottom = 16.dp)) {
                     OutlinedButton(
+                        shape = RoundedCornerShape(size = 6.dp),
                         onClick = reset,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                         modifier = Modifier
@@ -569,6 +580,7 @@ fun ScreenShareSettings(
                         Text(text = stringResource(id = R.string.reset).uppercase())
                     }
                     Button(
+                        shape = RoundedCornerShape(size = 6.dp),
                         onClick = apply,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                         modifier = Modifier

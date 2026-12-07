@@ -1,6 +1,7 @@
 package com.eyeson.sdk.events
 
 import com.eyeson.sdk.model.local.api.BroadcastUpdate
+import com.eyeson.sdk.model.local.api.ImageSource
 import com.eyeson.sdk.model.local.api.LayoutUpdate
 import com.eyeson.sdk.model.local.api.MeetingInfoInitial
 import com.eyeson.sdk.model.local.api.MeetingOptions
@@ -43,9 +44,10 @@ public sealed interface EyesonEvent
  * [MeetingTerminated], e.g. because a connection failed.
  *
  * @property meetingInfo The meeting as it was when the join began: room, local user, lock state,
- *                       running recording, broadcasts, snapshots, playbacks and options. It is
- *                       not kept up to date; changes arrive as their own events, and
- *                       [com.eyeson.sdk.EyesonMeeting.getMeetingInfo] fetches the current state.
+ *                       running recording, broadcasts, snapshots, playbacks, image sources and
+ *                       options. It is not kept up to date; changes arrive as their own events,
+ *                       and [com.eyeson.sdk.EyesonMeeting.getMeetingInfo] fetches the current
+ *                       state.
  */
 public data class MeetingJoining(val meetingInfo: MeetingInfoInitial) : EyesonEvent
 
@@ -110,7 +112,7 @@ public data class StreamingModeChanged(val p2p: Boolean) : EyesonEvent
 /**
  * Who and what is shown in the meeting's composed video changed, e.g. because someone joined or
  * left, started speaking while voice activation is on, started or stopped presenting, or a
- * playback started or ended.
+ * playback started or ended. Image sources in the stream are in neither list.
  *
  * @property visibleUsers The participants whose video is part of the stream, in the order of their
  *                        positions in the layout.
@@ -208,6 +210,18 @@ public data class PresentationStopped(val presentationResponse: PresentationResp
  * @property activeBroadcasts Every broadcast running now; empty once the last one has ended.
  */
 public data class BroadcastUpdated(val activeBroadcasts: BroadcastUpdate) : EyesonEvent
+
+/**
+ * The image sources in the meeting changed: one was added, updated or removed, by any
+ * participant, including with [com.eyeson.sdk.EyesonMeeting.setImageSource],
+ * [com.eyeson.sdk.EyesonMeeting.uploadImageSource] and
+ * [com.eyeson.sdk.EyesonMeeting.removeImageSource], or through the eyeson API. The image sources
+ * present at join time are [MeetingInfoInitial.imageSources].
+ *
+ * @property imageSources Every image source in the meeting now; empty once the last one has been
+ *                        removed.
+ */
+public data class ImageSourcesUpdated(val imageSources: List<ImageSource>) : EyesonEvent
 
 /**
  * A recording of the meeting started or stopped. The SDK can't start one itself; recordings are

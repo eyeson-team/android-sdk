@@ -73,11 +73,19 @@ class MeetingActiveService : Service() {
     }
 
     private fun generateInCallNotification(context: Context): Notification {
+        // The launcher's intent, so that a tap brings the app back as it was, like its icon does.
+        // Any other intent starts a second MainActivity whenever something else is on top of the
+        // meeting, e.g. the file picker for an image source.
+        val resumeIntent = Intent(context, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pendingIntent =
             PendingIntent.getActivity(
                 context, 0,
-                Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+                resumeIntent,
+                // Not one-shot: the notification stays for the whole meeting.
+                PendingIntent.FLAG_IMMUTABLE
             )
 
         return NotificationCompat.Builder(context, IN_CALL_CHANNEL_ID)

@@ -16,4 +16,5 @@ public data class MeetingInfo(
     val snapshots: SnapshotUpdate?,
     val meetingOptions: MeetingOptions,
     val playbacks: List<Playback>,
+    val imageSources: List<ImageSource>,
 )

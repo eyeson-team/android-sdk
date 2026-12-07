@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
@@ -59,8 +60,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,7 +75,10 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
 import com.eyeson.android.R
 import com.eyeson.android.ui.components.OverlayMenu
+import com.eyeson.android.ui.components.OverlayMenuPaneGap
 import com.eyeson.android.ui.components.SettingsToggle
+import com.eyeson.android.ui.components.drawOverlayMenuPaneDivider
+import com.eyeson.android.ui.components.rememberOverlayMenuPaneDivider
 import com.eyeson.android.ui.theme.DisabledContentAlpha
 import com.eyeson.android.ui.theme.EyesonDemoTheme
 import com.eyeson.android.ui.theme.Gray500
@@ -83,8 +89,9 @@ import com.eyeson.sdk.model.local.api.UserInfo
 import java.util.Date
 
 /**
- * Picks a layout and puts participants into its spots: tap a participant and then a spot, or a
- * spot and then another one to move or swap. Nothing is sent before [apply].
+ * Picks a layout and puts participants, playbacks and image sources into its spots: tap one of
+ * them and then a spot, or a spot and then another one to move or swap. Nothing is sent before
+ * [apply].
  *
  * The arrangement follows the space the sheet gets, not the device: one column in a tall sheet,
  * the spots next to the options in a wide one.
@@ -133,7 +140,10 @@ fun LayoutSettings(
             // Counted from everyone in the meeting, not from who is left without a spot, so the
             // sheet keeps its height while participants are placed.
             val trayRows = minOf(
-                trayRowCount(participants.size + state.playbacks.size, editorWidth).toFloat(),
+                trayRowCount(
+                    participants.size + state.playbacks.size + state.imageSources.size,
+                    editorWidth
+                ).toFloat(),
                 trayMaxRows
             )
             // The share has room for one row of participants. Every further row adds its height,
@@ -143,6 +153,19 @@ fun LayoutSettings(
                 maxHeight
             )
             val aspectRatio = streamAspectRatio(state.widescreen)
+            val mapWidth = { mapMaxWidth: Dp, mapMaxHeight: Dp ->
+                minOf(mapMaxWidth, MapMaxWidth, maxOf(mapMaxHeight, MapMinHeight) * aspectRatio)
+            }
+            val twoPaneMapMaxHeight = baseHeight - EditorControlsHeight
+            // Next to the options the editor is as high as the sheet, so the participants get every
+            // row that fits below the map and the hint, not only as many as the cap allows.
+            val editorTrayRows = if (twoPanes) {
+                val belowMap = availableHeight - TwoPaneEditorPadding - HintRowHeight -
+                        mapWidth(editorWidth, twoPaneMapMaxHeight) / aspectRatio
+                maxOf((belowMap / TrayRowHeight).toInt(), trayMaxRows.toInt())
+            } else {
+                trayMaxRows.toInt()
+            }
 
             val presetRow = @Composable {
                 LayoutPresetRow(
@@ -161,6 +184,7 @@ fun LayoutSettings(
             }
             val applyButton = @Composable {
                 Button(
+                    shape = RoundedCornerShape(size = 6.dp),
                     onClick = apply,
                     enabled = state.available,
                     contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
@@ -171,16 +195,12 @@ fun LayoutSettings(
                     Text(text = stringResource(id = R.string.apply).uppercase())
                 }
             }
-            val spotEditor = @Composable { mapMaxWidth: Dp, mapMaxHeight: Dp ->
+            val spotEditor = @Composable { mapMaxWidth: Dp, mapMaxHeight: Dp, trayRows: Int ->
                 LayoutSpotEditor(
                     state = state,
                     participants = participants,
-                    mapWidth = minOf(
-                        mapMaxWidth,
-                        MapMaxWidth,
-                        maxOf(mapMaxHeight, MapMinHeight) * aspectRatio
-                    ),
-                    trayMaxRows = trayMaxRows,
+                    mapWidth = mapWidth(mapMaxWidth, mapMaxHeight),
+                    trayMaxRows = trayRows,
                     onSpotClick = onSpotClick,
                     onParticipantClick = onParticipantClick,
                     onClearSpot = onClearSpot,
@@ -189,11 +209,13 @@ fun LayoutSettings(
             }
 
             if (twoPanes) {
+                val paneDivider = rememberOverlayMenuPaneDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .requiredHeightIn(max = availableHeight)
                         .padding(start = 16.dp)
+                        .drawOverlayMenuPaneDivider(paneDivider)
                 ) {
                     Column(
                         modifier = Modifier
@@ -201,13 +223,10 @@ fun LayoutSettings(
                             .verticalScroll(rememberScrollState())
                             .padding(top = 12.dp, bottom = 8.dp)
                     ) {
-                        spotEditor(editorWidth, baseHeight - EditorControlsHeight)
+                        spotEditor(editorWidth, twoPaneMapMaxHeight, editorTrayRows)
                     }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 16.dp)
-                    ) {
+                    OverlayMenuPaneGap(divider = paneDivider)
+                    Column(modifier = Modifier.weight(1f)) {
                         // Like in VideoSettings, so the apply button always stays on screen.
                         Column(
                             modifier = Modifier
@@ -239,7 +258,7 @@ fun LayoutSettings(
                         LayoutNotAvailable(state.available)
                         presetRow()
                         Box(modifier = Modifier.padding(end = 16.dp)) {
-                            spotEditor(editorWidth, baseHeight * 0.45f)
+                            spotEditor(editorWidth, baseHeight * 0.45f, editorTrayRows)
                         }
                         HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
                         toggles()
@@ -421,16 +440,18 @@ private fun LayoutSpotEditor(
     state: LayoutSettingsState,
     participants: List<UserInfo>,
     mapWidth: Dp,
-    trayMaxRows: Float,
+    trayMaxRows: Int,
     onSpotClick: (Int) -> Unit,
     onParticipantClick: (String) -> Unit,
     onClearSpot: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spots = state.spots
-    // Playbacks go into spots like participants do.
-    val sources = remember(participants, state.playbacks) {
-        participants.map(LayoutSource::of) + state.playbacks.map(LayoutSource::of)
+    // Playbacks and image sources go into spots like participants do.
+    val sources = remember(participants, state.playbacks, state.imageSources) {
+        participants.map(LayoutSource::of) +
+                state.playbacks.map(LayoutSource::of) +
+                state.imageSources.map(LayoutSource::of)
     }
     val sourcesById = remember(sources) { sources.associateBy { it.id } }
 
@@ -499,7 +520,7 @@ private fun LayoutSpotEditor(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(HintRowHeight)
             ) {
                 Text(
                     text = hint,
@@ -510,7 +531,10 @@ private fun LayoutSpotEditor(
                     modifier = Modifier.weight(1f)
                 )
                 if (selectedSpotOccupied) {
-                    TextButton(onClick = onClearSpot) {
+                    TextButton(
+                        onClick = onClearSpot,
+                        shape = RoundedCornerShape(size = 6.dp),
+                    ) {
                         Text(text = stringResource(id = R.string.layout_clear_spot))
                     }
                 }
@@ -536,7 +560,7 @@ private fun LayoutSpotEditor(
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val columns = trayColumns(maxWidth)
                     val rows = trayRowCount(unplaced.size, maxWidth)
-                        .coerceIn(1, trayMaxRows.toInt())
+                        .coerceIn(1, maxOf(trayMaxRows, 1))
                     // Scrolls sideways on its own, so the map stays in view however many
                     // participants there are. It is only as high as its rows if those are fewer.
                     LazyHorizontalGrid(
@@ -568,8 +592,8 @@ private fun LayoutSpotEditor(
  * of who is in it, only the avatar, or only its number.
  *
  * @param userId Who is in the spot, `""` if nobody is.
- * @param source The participant or playback with that id; `null` if the id belongs to neither,
- *               e.g. to a custom position identifier.
+ * @param source The participant, playback or image source with that id; `null` if the id
+ *               belongs to none of them, e.g. to a custom position identifier.
  */
 @Composable
 private fun LayoutSpot(
@@ -666,7 +690,7 @@ private fun ParticipantChip(
     Surface(
         selected = selected,
         onClick = onClick,
-        shape = CircleShape,
+        shape = RoundedCornerShape(size = 6.dp),
         border = BorderStroke(
             width = if (selected) 2.dp else 1.dp,
             color = if (selected) {
@@ -697,7 +721,7 @@ private fun ParticipantChip(
 
 /**
  * The participant's avatar, or the initials of [name] if there is none or it doesn't load. A
- * playback and an id that belongs to neither get an icon.
+ * playback, an image source and an id that belongs to none of them get an icon.
  */
 @Composable
 private fun ParticipantAvatar(
@@ -706,6 +730,12 @@ private fun ParticipantAvatar(
     size: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val icon = when (source?.kind) {
+        null -> Icons.Filled.Person
+        LayoutSourceKind.PARTICIPANT -> null
+        LayoutSourceKind.PLAYBACK -> Icons.Filled.PlayArrow
+        LayoutSourceKind.IMAGE -> ImageVector.vectorResource(id = R.drawable.baseline_image_24)
+    }
     val placeholder = @Composable {
         Box(
             contentAlignment = Alignment.Center,
@@ -713,13 +743,9 @@ private fun ParticipantAvatar(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.primary)
         ) {
-            if (source == null || source.playback) {
+            if (icon != null) {
                 Icon(
-                    imageVector = if (source == null) {
-                        Icons.Filled.Person
-                    } else {
-                        Icons.Filled.PlayArrow
-                    },
+                    imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.padding(2.dp)
@@ -754,26 +780,37 @@ private fun ParticipantAvatar(
 }
 
 /**
- * Someone or something that can be put into a spot: a participant, or a playback, which a layout
- * refers to by its `playId`.
+ * Someone or something that can be put into a spot: a participant, a playback, which a layout
+ * refers to by its `playId`, or an image source, which it refers to by its `imageSourceId`.
  */
 private data class LayoutSource(
     val id: String,
     val name: String,
     val avatar: String?,
-    val playback: Boolean,
+    val kind: LayoutSourceKind,
 ) {
     companion object {
-        fun of(user: UserInfo) = LayoutSource(user.id, user.name, user.avatar, playback = false)
+        fun of(user: UserInfo) =
+            LayoutSource(user.id, user.name, user.avatar, LayoutSourceKind.PARTICIPANT)
 
+        // A playback or an image source without a name, or with a blank one, is named by its id.
         fun of(playback: LayoutPlayback) = LayoutSource(
             id = playback.playId,
-            name = playback.name ?: playback.playId,
+            name = playback.name?.takeIf { it.isNotBlank() } ?: playback.playId,
             avatar = null,
-            playback = true
+            kind = LayoutSourceKind.PLAYBACK
+        )
+
+        fun of(imageSource: LayoutImageSource) = LayoutSource(
+            id = imageSource.imageSourceId,
+            name = imageSource.name?.takeIf { it.isNotBlank() } ?: imageSource.imageSourceId,
+            avatar = null,
+            kind = LayoutSourceKind.IMAGE
         )
     }
 }
+
+private enum class LayoutSourceKind { PARTICIPANT, PLAYBACK, IMAGE }
 
 /** The first letter or digit of the first two words: "[Guest] 79" gives "G7". */
 private fun initialsOf(name: String): String =
@@ -810,6 +847,10 @@ private val CompactHeight = 480.dp
 // What the editor needs below the map in a wide sheet: the hint and the rows of participants a
 // short sheet shows.
 private val EditorControlsHeight = 140.dp
+
+// The editor's padding above and below in a wide sheet, and the height of the hint below the map.
+private val TwoPaneEditorPadding = 12.dp + 8.dp
+private val HintRowHeight = 48.dp
 
 // The narrowest a column of the participants' grid gets, and the height of its rows: the touch
 // target of a participant.
@@ -931,11 +972,16 @@ private fun previewLayoutState(
             .withPlaybacks(
                 listOf(LayoutPlayback("intro", "Intro video"), LayoutPlayback("clip", null))
             )
+            .withImageSources(
+                listOf(LayoutImageSource("logo", "Logo"), LayoutImageSource("floor-plan", null))
+            )
             .withPreset(5)
             .withParticipantClicked("0")
             .withSpotClicked(0)
             .withParticipantClicked("1")
             .withSpotClicked(4)
+            .withParticipantClicked("logo")
+            .withSpotClicked(2)
     )
     return state
 }
