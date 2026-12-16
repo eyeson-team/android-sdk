@@ -52,6 +52,7 @@ fun MeetingSettings(
     visible: Boolean,
     onClose: () -> Unit,
     screenShareActive: Boolean,
+    screenShareStarting: Boolean,
     presentationActive: Boolean,
     onScreenShareActiveChange: () -> Unit,
     startFullScreenPresentation: () -> Unit,
@@ -93,7 +94,8 @@ fun MeetingSettings(
                     value = screenShareActive,
                     onValueChange = { onScreenShareActiveChange() },
                     title = stringResource(id = R.string.share_screen),
-                    enabled = !presentationActive
+                    // A starting share can't be stopped yet.
+                    enabled = !presentationActive && !screenShareStarting
                 )
                 if (presentationActive) {
                     SettingsTextButton(
@@ -105,7 +107,8 @@ fun MeetingSettings(
                     SettingsTextButton(
                         title = stringResource(id = R.string.full_screen_presentation),
                         buttonText = stringResource(id = R.string.start),
-                        onClick = startFullScreenPresentation
+                        onClick = startFullScreenPresentation,
+                        enabled = !screenShareStarting
                     )
                 }
                 SettingsTextButton(

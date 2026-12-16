@@ -146,62 +146,30 @@ public data class VideoSourceUpdated(
 public data class AudioMutedBy(val user: UserInfo) : EyesonEvent
 
 /**
- * The playbacks running in the meeting changed: one started, ended or was stopped, by any
- * participant or through the eyeson API.
+ * The playbacks running in the meeting changed: one started, ended on its own or was stopped, by
+ * anyone, this app included.
+ *
+ * Whether eyeson accepted this app's own request is the [MediaPlaybackResponse] returned by
+ * [com.eyeson.sdk.EyesonMeeting.startVideoPlayback] or
+ * [com.eyeson.sdk.EyesonMeeting.stopVideoPlayback].
  *
  * @property playing Every playback running now; empty once the last one has ended.
  */
 public data class MediaPlayback(val playing: List<Playback>) : EyesonEvent
 
 /**
- * The answer to this app's [com.eyeson.sdk.EyesonMeeting.startVideoPlayback] request. It only
- * says whether eyeson accepted the request; the running playback shows up in [MediaPlayback].
+ * A presentation started or ended in the meeting, by anyone, this app included.
  *
- * @property playId The `playId` passed to the request.
- * @property mediaPlaybackResponse The API's answer, see [MediaPlaybackResponse.isSuccessful].
- */
-public data class MediaPlaybackStarted(
-    val playId: String?,
-    val mediaPlaybackResponse: MediaPlaybackResponse,
-) : EyesonEvent
-
-/**
- * The answer to this app's [com.eyeson.sdk.EyesonMeeting.stopVideoPlayback] request. A playback
- * that ends on its own or is stopped by someone else is only reported by [MediaPlayback].
- *
- * @property playId The `playId` passed to the request.
- * @property mediaPlaybackResponse The API's answer, see [MediaPlaybackResponse.isSuccessful].
- */
-public data class MediaPlaybackStopped(
-    val playId: String,
-    val mediaPlaybackResponse: MediaPlaybackResponse,
-) : EyesonEvent
-
-/**
- * A presentation started or ended in the meeting, no matter which participant started or ended
- * it.
+ * Whether eyeson accepted this app's own request is the [PresentationResponse] returned by
+ * [com.eyeson.sdk.EyesonMeeting.setVideoAsPresentation] or
+ * [com.eyeson.sdk.EyesonMeeting.stopPresentation], or for
+ * [com.eyeson.sdk.EyesonMeeting.startScreenShare]
+ * [com.eyeson.sdk.EyesonMeeting.ScreenShareResult.Started.presentationResponse].
  *
  * @property presentationUpdate Who is presenting; [PresentationUpdate.user] is `null` once the
  *                              presentation has ended.
  */
 public data class PresentationUpdated(val presentationUpdate: PresentationUpdate) : EyesonEvent
-
-/**
- * The answer to this app's [com.eyeson.sdk.EyesonMeeting.setVideoAsPresentation] request, also
- * made by [com.eyeson.sdk.EyesonMeeting.startScreenShare] with `asPresentation`. The presentation
- * itself is reported by [PresentationUpdated].
- *
- * @property presentationResponse The API's answer, see [PresentationResponse.isSuccessful].
- */
-public data class PresentationStarted(val presentationResponse: PresentationResponse) : EyesonEvent
-
-/**
- * The answer to this app's [com.eyeson.sdk.EyesonMeeting.stopPresentation] request. The end of
- * the presentation is reported by [PresentationUpdated].
- *
- * @property presentationResponse The API's answer, see [PresentationResponse.isSuccessful].
- */
-public data class PresentationStopped(val presentationResponse: PresentationResponse) : EyesonEvent
 
 /**
  * A live stream of the meeting to an external platform started or ended. The broadcasts running

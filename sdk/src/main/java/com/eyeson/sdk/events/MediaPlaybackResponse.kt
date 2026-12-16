@@ -1,15 +1,16 @@
 package com.eyeson.sdk.events
 
+/**
+ * The API's answer to `EyesonMeeting.startVideoPlayback` and `EyesonMeeting.stopVideoPlayback`.
+ */
 public enum class MediaPlaybackResponse(public val responseCode: Int) {
-    /**
-     * The request got no response, e.g. because of a network failure, or one with a status code
-     * not listed here.
-     */
+    /** No meeting, no response (e.g. a network failure), or a status code not listed here. */
     UNSPECIFIED(-7),
     OK(200),
     CREATED(201),
     BAD_REQUEST(400),
     NOT_FOUND(404),
+    CONFLICT(409),
     GONE(410),
     ERROR(500);
 

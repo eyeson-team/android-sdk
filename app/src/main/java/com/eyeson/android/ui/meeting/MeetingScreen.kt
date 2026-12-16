@@ -113,6 +113,7 @@ fun MeetingRout(
     val meetingState by viewModel.meetingState
     val presentationActive by viewModel.presentationActive.collectAsStateWithLifecycle()
     val screenShareActive by viewModel.screenShareActive.collectAsStateWithLifecycle()
+    val screenShareStarting by viewModel.screenShareStarting.collectAsStateWithLifecycle()
     val remoteVideoPlaybackActive by viewModel.remoteVideoPlaybackActive.collectAsStateWithLifecycle()
     val localVideoPlaybackActive by viewModel.localVideoPlaybackActive.collectAsStateWithLifecycle()
     val videoPlaybackSelectable by viewModel.localVideoPlaybackPlayId.collectAsStateWithLifecycle()
@@ -309,6 +310,7 @@ fun MeetingRout(
         audioOnly = viewModel.meetingSettings.audioOnly,
         presentationActive = presentationActive,
         screenShareActive = screenShareActive,
+        screenShareStarting = screenShareStarting,
         remoteVideoPlaybackActive = remoteVideoPlaybackActive,
         remoteExoPlayer = viewModel.remoteExoPlayer,
         localVideoPlaybackActive = localVideoPlaybackActive,
@@ -401,6 +403,7 @@ fun MeetingScreen(
     audioOnly: Boolean,
     presentationActive: Boolean,
     screenShareActive: Boolean,
+    screenShareStarting: Boolean,
     remoteVideoPlaybackActive: Boolean,
     remoteExoPlayer: ExoPlayer?,
     localVideoPlaybackActive: Boolean,
@@ -887,6 +890,7 @@ fun MeetingScreen(
                         whatIsOpen = SETTINGS_DEFAULT
                     },
                     screenShareActive = screenShareActive,
+                    screenShareStarting = screenShareStarting,
                     presentationActive = presentationActive,
                     onScreenShareActiveChange = changeScreenShareActive,
                     startFullScreenPresentation = startFullScreenPresentation,
@@ -1260,6 +1264,7 @@ fun SettingsScreenPreview() {
             audioOnly = false,
             presentationActive = false,
             screenShareActive = false,
+            screenShareStarting = false,
             remoteVideoPlaybackActive = false,
             remoteExoPlayer = null,
             localVideoPlaybackActive = false,

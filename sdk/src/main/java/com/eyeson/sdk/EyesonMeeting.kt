@@ -29,8 +29,6 @@ import com.eyeson.sdk.events.ImageSourcesUpdated
 import com.eyeson.sdk.events.LayoutUpdated
 import com.eyeson.sdk.events.MediaPlayback
 import com.eyeson.sdk.events.MediaPlaybackResponse
-import com.eyeson.sdk.events.MediaPlaybackStarted
-import com.eyeson.sdk.events.MediaPlaybackStopped
 import com.eyeson.sdk.events.MeetingJoinFailed
 import com.eyeson.sdk.events.MeetingJoined
 import com.eyeson.sdk.events.MeetingJoining
@@ -39,8 +37,6 @@ import com.eyeson.sdk.events.MeetingTerminated
 import com.eyeson.sdk.events.NeededPermissions
 import com.eyeson.sdk.events.OptionsUpdated
 import com.eyeson.sdk.events.PresentationResponse
-import com.eyeson.sdk.events.PresentationStarted
-import com.eyeson.sdk.events.PresentationStopped
 import com.eyeson.sdk.events.PresentationUpdated
 import com.eyeson.sdk.events.RecordingUpdated
 import com.eyeson.sdk.events.SnapshotUpdated
@@ -118,6 +114,7 @@ import com.eyeson.sdk.utils.Logger
 import com.eyeson.sdk.utils.collectIn
 import com.eyeson.sdk.webrtc.EyesonEglBase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -344,6 +341,30 @@ public class EyesonMeeting(
          * [MeetingJoinFailed] and [MeetingTerminated], so it can join again right away.
          */
         public data object AlreadyJoined : JoinResult
+    }
+
+    /** The outcome of a [startScreenShare] call. */
+    public sealed interface ScreenShareResult {
+
+        /**
+         * The screen is captured instead of the camera; [isScreenShareActive] was `true` when this
+         * was returned.
+         *
+         * @property presentationResponse The API's answer to presenting the screen, see
+         *                                [setVideoAsPresentation]; `null` without
+         *                                `asPresentation`.
+         */
+        public data class Started(
+            val presentationResponse: PresentationResponse?,
+        ) : ScreenShareResult
+
+        /**
+         * This call started nothing and requested no presentation: no call, no video (see
+         * [MediaOptions.sendVideo]), another share running or starting, the screen capture
+         * service failed, or the share ended before capturing (e.g. [stopScreenShare], [leave] or
+         * the meeting ending). An earlier share may still run; see [isScreenShareActive].
+         */
+        public data object NotStarted : ScreenShareResult
     }
 
     /**
@@ -639,33 +660,41 @@ public class EyesonMeeting(
     /**
      * Replaces the camera with the screen.
      *
-     * Only starts the process: capturing begins once the screen capture service is running.
-     * From then on [isScreenShareActive] returns `true`; [stopScreenShare] switches back to the
-     * camera.
+     * Suspends until the screen feeds the local video; [isScreenShareActive] is then `true` and
+     * [stopScreenShare] switches back. The service connects on the main thread, so don't block it
+     * while waiting (e.g. `runBlocking`). One share at a time: while one runs or starts, this
+     * returns [ScreenShareResult.NotStarted]. With [asPresentation], it also waits for the API's
+     * answer to the presentation request.
+     *
+     * Cancelling the caller undoes nothing:
+     * - before capturing starts, the share still starts but no presentation is requested;
+     *   see [isScreenShareActive];
+     * - during the presentation request, the screen is shared and the presentation may still
+     *   start; see [PresentationUpdated].
      *
      * @param screenShareInfo Permission result and notification for the capture, see
      *                        [ScreenShareInfo].
-     * @param asPresentation `true` to also make the screen the meeting's presentation once
-     *                       capturing has started, as [setVideoAsPresentation] does. The result
-     *                       arrives as [PresentationStarted].
-     * @return `true` if screen sharing is being started. `false` if no call is running, the
-     *         meeting does not send video (see [MediaOptions.sendVideo]), or the screen is already
-     *         shared.
+     * @param asPresentation `true` to also present the screen once capturing has started, as
+     *                       [setVideoAsPresentation] does; everyone, this app included, gets
+     *                       [PresentationUpdated].
+     * @return [ScreenShareResult.Started] once the screen is shared, with the presentation
+     *         answer if [asPresentation]; otherwise [ScreenShareResult.NotStarted].
      */
-    public fun startScreenShare(
+    public suspend fun startScreenShare(
         screenShareInfo: ScreenShareInfo,
         asPresentation: Boolean,
-    ): Boolean {
-        return callLogic?.startScreenShare(
+    ): ScreenShareResult {
+        val started = callLogic?.startScreenShare(
             mediaProjectionPermissionResultData = screenShareInfo.mediaProjectionPermissionResultData,
             notificationId = screenShareInfo.notificationId,
             notification = screenShareInfo.notification,
-            asPresentation = asPresentation,
-        ) {
-            if (asPresentation) {
-                setVideoAsPresentation()
-            }
-        } ?: false
+        ) ?: false
+        if (!started) {
+            return ScreenShareResult.NotStarted
+        }
+
+        val presentationResponse = if (asPresentation) setVideoAsPresentation() else null
+        return ScreenShareResult.Started(presentationResponse)
     }
 
     /**
@@ -694,27 +723,28 @@ public class EyesonMeeting(
      * Makes the local video the meeting's presentation, shown to every participant in the
      * presentation layout.
      *
-     * The request runs in the background and its result arrives as [PresentationStarted]. Does
-     * nothing, and emits nothing, if there is no meeting.
+     * Suspends until the API has answered. Everyone, this app included, gets
+     * [PresentationUpdated]. To present the screen, use [startScreenShare] with `asPresentation`.
+     *
+     * @return The API's answer, e.g. [PresentationResponse.CONFLICT] while another presentation
+     *         runs; [PresentationResponse.UNSPECIFIED] without a meeting or response.
      */
-    public fun setVideoAsPresentation() {
-        eyesonMeetingScope.launch {
-            val response = restCommunicator.startPresentation(meeting?.accessKey ?: return@launch)
-            emitEyesonEvent(PresentationStarted(response.toPresentationResponse()))
-        }
+    public suspend fun setVideoAsPresentation(): PresentationResponse {
+        val accessKey = meeting?.accessKey ?: return PresentationResponse.UNSPECIFIED
+        return restCommunicator.startPresentation(accessKey).toPresentationResponse()
     }
 
     /**
      * Ends the meeting's presentation, no matter which participant started it.
      *
-     * The request runs in the background and its result arrives as [PresentationStopped]. Does
-     * nothing, and emits nothing, if there is no meeting.
+     * Suspends until the API has answered. Everyone, this app included, gets
+     * [PresentationUpdated].
+     *
+     * @return The API's answer; [PresentationResponse.UNSPECIFIED] without a meeting or response.
      */
-    public fun stopPresentation() {
-        eyesonMeetingScope.launch {
-            val response = restCommunicator.stopPresentation(meeting?.accessKey ?: return@launch)
-            emitEyesonEvent(PresentationStopped(response.toPresentationResponse()))
-        }
+    public suspend fun stopPresentation(): PresentationResponse {
+        val accessKey = meeting?.accessKey ?: return PresentationResponse.UNSPECIFIED
+        return restCommunicator.stopPresentation(accessKey).toPresentationResponse()
     }
 
     /**
@@ -1003,8 +1033,11 @@ public class EyesonMeeting(
      * Leaves the current Eyeson meeting and releases everything it holds.
      *
      * The instance stays usable: [join], [joinAsGuest] and [connectPermalink] can be called
-     * again afterwards. Nothing is left running, so an instance that is done with is simply
-     * dereferenced. No event is delivered on [events] between this call and the next join.
+     * again afterwards. Nothing the SDK started is left running, so an instance that is done with
+     * is simply dereferenced. Requests the app awaits (e.g. [setLayout], [startVideoPlayback])
+     * run in its own coroutine and still finish; a [startScreenShare] not yet capturing returns
+     * [ScreenShareResult.NotStarted]. No event is delivered on [events] between this call and the
+     * next join.
      *
      * Renderers are not affected and can be used again for the next meeting. Their lifecycle is
      * independent of the meeting, see [com.eyeson.sdk.webrtc.VideoRenderer.release]. Options set
@@ -1014,27 +1047,37 @@ public class EyesonMeeting(
         // The lock is shared with the two places a join sets up its connections, so a join that is
         // still in progress either finished such a step before this runs, and is torn down here,
         // or sees itself cancelled afterwards and stops.
-        synchronized(sessionLock) {
-            // Stops event delivery for everything that races with the teardown below. Terminal
-            // events are emitted by leaveAndEmit() once this returns and bypass the gate, so none
-            // of them is swallowed.
-            eventsEnabled.set(false)
-
-            // Only the children are canceled: the scope itself has to stay usable for a subsequent
-            // join. User lookups are children of whoever started them and are canceled along with
-            // them.
-            eyesonMeetingScope.coroutineContext.cancelChildren()
-
-            webSocketCommunicator?.terminateCall()
-            webSocketCommunicator = null
-
-            callLogic?.disconnectCall()
-            callLogic = null
-
-            meeting = null
-            mediaOptions = null
-            joined.set(false)
+        val waitingScreenShare = synchronized(sessionLock) {
+            leaveLocked()
         }
+        // Outside the lock: this can resume the app's startScreenShare() right here.
+        waitingScreenShare?.complete(false)
+    }
+
+    // Runs under sessionLock. Returns the wait of a startScreenShare() not yet capturing, which the
+    // caller completes with false after releasing the lock.
+    private fun leaveLocked(): CompletableDeferred<Boolean>? {
+        // Stops event delivery for everything that races with the teardown below. Terminal
+        // events are emitted by leaveAndEmit() once this returns and bypass the gate, so none
+        // of them is swallowed.
+        eventsEnabled.set(false)
+
+        // Only the children are canceled: the scope itself has to stay usable for a subsequent
+        // join. User lookups are children of whoever started them and are canceled along with
+        // them.
+        eyesonMeetingScope.coroutineContext.cancelChildren()
+
+        webSocketCommunicator?.terminateCall()
+        webSocketCommunicator = null
+
+        val waitingScreenShare = callLogic?.disconnectCall()
+        callLogic = null
+
+        meeting = null
+        mediaOptions = null
+        joined.set(false)
+
+        return waitingScreenShare
     }
 
     /**
@@ -1253,71 +1296,54 @@ public class EyesonMeeting(
     /**
      * Plays a video into the meeting for all participants.
      *
-     * The request runs in the background and its result arrives as [MediaPlaybackStarted];
-     * changes to the running playbacks arrive as [MediaPlayback]. Does nothing, and emits nothing,
-     * if there is no meeting.
+     * Suspends until the API has answered. Everyone, this app included, sees the playback start
+     * and end in [MediaPlayback].
      *
      * @param url Publicly reachable URL of the video file.
      * @param name Display name of the playback; `null` for none.
-     * @param playId Your own ID for the playback. Needed for [stopVideoPlayback] and echoed in
-     *               [MediaPlaybackStarted] and [MediaPlayback].
+     * @param playId Your own ID for the playback, for [stopVideoPlayback]; reported as
+     *               [Playback.playId].
      * @param replacedUser A participant whose video the playback replaces. `null`, or a user no
      *                     longer in the meeting, plays it as an additional video.
      * @param audio `true` to play the video's audio too.
      * @param loopCount How often the video repeats: `0` plays it once, `-1` loops forever. H.264
      *                  videos are always played once.
+     * @return The API's answer; [MediaPlaybackResponse.UNSPECIFIED] without a meeting or response.
      */
-    public fun startVideoPlayback(
+    public suspend fun startVideoPlayback(
         url: String,
         name: String?,
         playId: String?,
         replacedUser: UserInfo?,
         audio: Boolean,
         loopCount: Int = 0,
-    ) {
-        eyesonMeetingScope.launch {
-            val replacementId = replacedUser?.let { participants.signalingIdOf(it) }
+    ): MediaPlaybackResponse {
+        val accessKey = meeting?.accessKey ?: return MediaPlaybackResponse.UNSPECIFIED
+        val replacementId = replacedUser?.let { participants.signalingIdOf(it) }
 
-            val response = restCommunicator.videoPlayback(
-                meeting?.accessKey ?: return@launch,
-                url,
-                name,
-                playId,
-                replacementId,
-                audio,
-                loopCount
-            )
-
-            emitEyesonEvent(
-                MediaPlaybackStarted(
-                    playId,
-                    response.toMediaPlaybackResponse()
-                )
-            )
-        }
+        return restCommunicator.videoPlayback(
+            accessKey,
+            url,
+            name,
+            playId,
+            replacementId,
+            audio,
+            loopCount
+        ).toMediaPlaybackResponse()
     }
 
     /**
      * Stops a playback started with [startVideoPlayback].
      *
-     * The request runs in the background and its result arrives as [MediaPlaybackStopped]. Does
-     * nothing, and emits nothing, if there is no meeting.
+     * Suspends until the API has answered. Everyone, this app included, sees the end in
+     * [MediaPlayback].
      *
      * @param playId The `playId` the playback was started with.
+     * @return The API's answer; [MediaPlaybackResponse.UNSPECIFIED] without a meeting or response.
      */
-    public fun stopVideoPlayback(playId: String) {
-        eyesonMeetingScope.launch {
-            val response = restCommunicator.stopVideoPlayback(
-                meeting?.accessKey ?: return@launch, playId
-            )
-
-            emitEyesonEvent(
-                MediaPlaybackStopped(
-                    playId,
-                    response.toMediaPlaybackResponse()
-                )
-            )
-        }
+    public suspend fun stopVideoPlayback(playId: String): MediaPlaybackResponse {
+        val accessKey = meeting?.accessKey ?: return MediaPlaybackResponse.UNSPECIFIED
+        return restCommunicator.stopVideoPlayback(accessKey, playId).toMediaPlaybackResponse()
     }
 
     /**
@@ -1415,7 +1441,8 @@ public class EyesonMeeting(
         }
 
         if (!adopted) {
-            newCallLogic.disconnectCall()
+            // Never adopted, so no screen share waits on it; completed anyway.
+            newCallLogic.disconnectCall()?.complete(false)
         }
     }
 
@@ -1558,19 +1585,21 @@ public class EyesonMeeting(
      * Does nothing if the calling coroutine was cancelled, i.e. its meeting was already left: the
      * app's own [leave] may have run between the decision to terminate and here, and a join may
      * even have followed it, which a stale teardown would otherwise kill. Checked under the lock
-     * [leave] holds, so it can't run in between. The lock is reentrant, so [leave] can take it
-     * again.
+     * [leave] holds, so it can't run in between; the teardown is [leave]'s.
      */
     private suspend fun leaveAndEmit(event: EyesonEvent) {
         val session = currentCoroutineContext()
-        synchronized(sessionLock) {
+        val waitingScreenShare = synchronized(sessionLock) {
             if (!session.isActive) {
                 return
             }
-            leave()
+            val waiting = leaveLocked()
             // Never fails: _events is configured with BufferOverflow.DROP_OLDEST.
             _events.tryEmit(event)
+            waiting
         }
+        // Outside the lock, see leave().
+        waitingScreenShare?.complete(false)
     }
 
     public companion object {

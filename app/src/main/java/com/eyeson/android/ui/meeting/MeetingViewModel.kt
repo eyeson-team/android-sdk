@@ -50,16 +50,12 @@ import com.eyeson.sdk.events.ImageSourcesUpdated
 import com.eyeson.sdk.events.LayoutUpdated
 import com.eyeson.sdk.events.MediaPlayback
 import com.eyeson.sdk.events.MediaPlaybackResponse
-import com.eyeson.sdk.events.MediaPlaybackStarted
-import com.eyeson.sdk.events.MediaPlaybackStopped
 import com.eyeson.sdk.events.MeetingJoinFailed
 import com.eyeson.sdk.events.MeetingJoined
 import com.eyeson.sdk.events.MeetingJoining
 import com.eyeson.sdk.events.MeetingLocked
 import com.eyeson.sdk.events.MeetingTerminated
 import com.eyeson.sdk.events.OptionsUpdated
-import com.eyeson.sdk.events.PresentationStarted
-import com.eyeson.sdk.events.PresentationStopped
 import com.eyeson.sdk.events.PresentationUpdated
 import com.eyeson.sdk.events.RecordingUpdated
 import com.eyeson.sdk.events.SnapshotUpdated
@@ -275,36 +271,9 @@ class MeetingViewModel @AssistedInject constructor(
 
             }
 
-            is MediaPlaybackStarted -> {
-                addEvent(
-                    "MediaPlaybackStarted: ${event.playId} mediaPlaybackResponse ${event.mediaPlaybackResponse}",
-                    error = !event.mediaPlaybackResponse.isSuccessful()
-                )
-
-                _localVideoPlaybackPlayId.value = event.playId
-
-            }
-
-            is MediaPlaybackStopped -> {
-                addEvent(
-                    "MediaPlaybackStopped: playId: ${event.playId} mediaPlaybackResponse ${event.mediaPlaybackResponse}",
-                    error = event.mediaPlaybackResponse != MediaPlaybackResponse.OK
-                )
-                _localVideoPlaybackActive.value = false
-                _localVideoPlaybackPlayId.value = null
-            }
-
             is PresentationUpdated -> {
                 addEvent("PresentationUpdated: presentationUpdate ${event.presentationUpdate}")
                 _presentationActive.value = event.presentationUpdate.user != null
-            }
-
-            is PresentationStarted -> {
-                addEvent("PresentationStarted: presentationResponse ${event.presentationResponse}")
-            }
-
-            is PresentationStopped -> {
-                addEvent("PresentationStopped: presentationResponse ${event.presentationResponse}")
             }
 
             is BroadcastUpdated -> {
@@ -440,6 +409,10 @@ class MeetingViewModel @AssistedInject constructor(
 
     private val _screenShareActive = MutableStateFlow(false)
     val screenShareActive: StateFlow<Boolean> = _screenShareActive.asStateFlow()
+
+    // While startScreenShare() waits for the SDK, so no second share starts.
+    private val _screenShareStarting = MutableStateFlow(false)
+    val screenShareStarting: StateFlow<Boolean> = _screenShareStarting.asStateFlow()
 
     private val _cameraActive = MutableStateFlow(isVideoEnabled())
     val cameraActive: StateFlow<Boolean> = _cameraActive.asStateFlow()
@@ -1262,27 +1235,60 @@ class MeetingViewModel @AssistedInject constructor(
         })
     }
 
+    /**
+     * Logs the result, with the presentation answer; the presentation arrives as
+     * [PresentationUpdated]. Ignored while a share is starting.
+     */
     fun startScreenShare(
         mediaProjectionPermissionResultData: Intent,
         notificationId: Int,
         notification: Notification,
     ) {
-        val started = eyesonMeeting.startScreenShare(
-            EyesonMeeting.ScreenShareInfo(
-                mediaProjectionPermissionResultData,
-                notificationId,
-                notification
-            ),
-            asPresentation = screenCaptureAsPresentation
-        )
+        if (_screenShareStarting.value) {
+            return
+        }
+        _screenShareStarting.value = true
+        viewModelScope.launch {
+            val screenShareResult = try {
+                eyesonMeeting.startScreenShare(
+                    EyesonMeeting.ScreenShareInfo(
+                        mediaProjectionPermissionResultData,
+                        notificationId,
+                        notification
+                    ),
+                    asPresentation = screenCaptureAsPresentation
+                )
+            } finally {
+                _screenShareStarting.value = false
+            }
 
-        _screenShareActive.value = true
-        Timber.d("Screen share started: $started")
+            // NotStarted only means this call started nothing; an earlier share may still run.
+            _screenShareActive.value = eyesonMeeting.isScreenShareActive()
+            addEvent(
+                "startScreenShare: screenShareResult $screenShareResult",
+                error = when (screenShareResult) {
+                    is EyesonMeeting.ScreenShareResult.Started ->
+                        screenShareResult.presentationResponse?.isSuccessful() == false
+
+                    EyesonMeeting.ScreenShareResult.NotStarted -> true
+                }
+            )
+        }
     }
 
+    /**
+     * Logs the API's answer; the presentation that is then running arrives as
+     * [PresentationUpdated].
+     */
     fun setVideoAsPresentation() {
         if (eyesonMeeting.isScreenShareActive() && screenCaptureAsPresentation) {
-            eyesonMeeting.setVideoAsPresentation()
+            viewModelScope.launch {
+                val presentationResponse = eyesonMeeting.setVideoAsPresentation()
+                addEvent(
+                    "setVideoAsPresentation: presentationResponse $presentationResponse",
+                    error = !presentationResponse.isSuccessful()
+                )
+            }
         }
     }
 
@@ -1291,10 +1297,22 @@ class MeetingViewModel @AssistedInject constructor(
         eyesonMeeting.stopScreenShare(true)
     }
 
+    /**
+     * Logs the API's answer; the end of the presentation arrives as [PresentationUpdated].
+     */
     fun stopFullScreenPresentation() {
-        eyesonMeeting.stopPresentation()
+        viewModelScope.launch {
+            val presentationResponse = eyesonMeeting.stopPresentation()
+            addEvent(
+                "stopPresentation: presentationResponse $presentationResponse",
+                error = !presentationResponse.isSuccessful()
+            )
+        }
     }
 
+    /**
+     * Logs the API's answer; the playbacks that are then running arrive as [MediaPlayback].
+     */
     fun startVideoPlayback(
         url: String,
         replaceOwnVideo: Boolean,
@@ -1302,27 +1320,55 @@ class MeetingViewModel @AssistedInject constructor(
         name: String? = null,
         playerId: String = UUID.randomUUID().toString(),
     ): String {
-        eyesonMeeting.startVideoPlayback(
-            url = url,
-            name = name,
-            playId = playerId,
-            replacedUser = if (replaceOwnVideo) {
-                eyesonMeeting.getUserInfo()
-            } else {
-                null
-            },
-            audio = playAudio
-        )
+        viewModelScope.launch {
+            val mediaPlaybackResponse = eyesonMeeting.startVideoPlayback(
+                url = url,
+                name = name,
+                playId = playerId,
+                replacedUser = if (replaceOwnVideo) {
+                    eyesonMeeting.getUserInfo()
+                } else {
+                    null
+                },
+                audio = playAudio
+            )
+            addEvent(
+                "startVideoPlayback: playId $playerId mediaPlaybackResponse $mediaPlaybackResponse",
+                error = !mediaPlaybackResponse.isSuccessful()
+            )
+            if (mediaPlaybackResponse.isSuccessful()) {
+                _localVideoPlaybackPlayId.value = playerId
+            }
+        }
 
         return playerId
     }
 
+    /**
+     * Logs the API's answer; the playbacks that are then running arrive as [MediaPlayback].
+     */
     fun stopVideoPlayback() {
         viewModelScope.launch(Dispatchers.Main) {
             localExoPlayer.pause()
             localExoPlayer.clearMediaItems()
         }
-        eyesonMeeting.stopVideoPlayback(_localVideoPlaybackPlayId.value ?: return)
+        // Mirrors the local player, stopped whatever eyeson answers.
+        _localVideoPlaybackActive.value = false
+        val playId = _localVideoPlaybackPlayId.value ?: return
+        viewModelScope.launch {
+            val mediaPlaybackResponse = eyesonMeeting.stopVideoPlayback(playId)
+            addEvent(
+                "stopVideoPlayback: playId $playId mediaPlaybackResponse $mediaPlaybackResponse",
+                error = !mediaPlaybackResponse.isSuccessful()
+            )
+            // NOT_FOUND: the playback is gone, e.g. ended on its own. On other failures the playId
+            // is kept so stopping can be retried.
+            if (mediaPlaybackResponse.isSuccessful() ||
+                mediaPlaybackResponse == MediaPlaybackResponse.NOT_FOUND
+            ) {
+                _localVideoPlaybackPlayId.value = null
+            }
+        }
     }
 
     fun pauseExoPlayers() {

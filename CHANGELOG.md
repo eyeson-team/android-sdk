@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog] and this project adheres to
 - `EyesonMeeting`
   - `events`, a hot `SharedFlow<EyesonEvent>` without replay
   - `JoinResult`, returned by `join`, `joinAsGuest` and `connectPermalink`
+  - `ScreenShareResult`, returned by `startScreenShare`
   - `updateVideoOptions`
   - `updateScreenShareOptions`
   - `getMediaOptions`
@@ -26,6 +27,8 @@ The format is based on [Keep a Changelog] and this project adheres to
   - `ImageSourcesUpdated`, on every change to the meeting's image sources
 - `MeetingOptions.LayoutMapEntry`
   - `fitting`
+- `MediaPlaybackResponse`
+  - `CONFLICT`
 - `AudioOptions`, fixed per `EyesonMeeting` instance
   - `audioMaxAverageBitrateKbps`
   - `echoCancellation`, `hardwareAcousticEchoCanceler`, `autoGainControl`, `highpassFilter`,
@@ -71,6 +74,13 @@ The format is based on [Keep a Changelog] and this project adheres to
   - `setVideoEnabled`, `switchCamera`, `switchCameraTo`, `startScreenShare` no-ops without
     `sendVideo`
   - `setMicrophoneEnabled` and mutes by others ignored without `sendAudio`
+  - `startVideoPlayback`, `stopVideoPlayback`: suspend until the API answers, returning a
+    `MediaPlaybackResponse` (was `onMediaPlaybackStartResponse`, `onMediaPlaybackStopResponse`)
+  - `setVideoAsPresentation`, `stopPresentation`: suspend until the API answers, returning a
+    `PresentationResponse` (was `onPresentationStartResponse`, `onPresentationStopResponse`)
+  - `startScreenShare`: suspends until capturing runs, returning a `ScreenShareResult` with the
+    presentation's `PresentationResponse` (was `Boolean`; `onPresentationStartResponse` for
+    `asPresentation`)
 - `VideoRenderer`
   - `init(sharedContext)` -> `init()`, always in the SDK's EGL share group
 - `EyesonEventListener` callbacks -> `EyesonEvent`s
@@ -84,11 +94,7 @@ The format is based on [Keep a Changelog] and this project adheres to
     visibleUsers in the order of their positions in the layout
   - onAudioMutedBy -> AudioMutedBy
   - onMediaPlayback -> MediaPlayback
-  - onMediaPlaybackStartResponse -> MediaPlaybackStarted
-  - onMediaPlaybackStopResponse -> MediaPlaybackStopped
   - onPresentationUpdate -> PresentationUpdated
-  - onPresentationStartResponse -> PresentationStarted
-  - onPresentationStopResponse -> PresentationStopped
   - onBroadcastUpdate -> BroadcastUpdated
   - onRecordingUpdate -> RecordingUpdated
   - onSnapshotUpdate -> SnapshotUpdated
