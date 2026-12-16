@@ -241,6 +241,12 @@ class MeetingViewModel @AssistedInject constructor(
                 }
                 _layoutSettings.update { it.withPlaybacks(playbacks) }
 
+                // Ours runs, and can be stopped, only while eyeson lists it; this also clears it
+                // when it ends on its own or someone else stops it.
+                _localVideoPlaybackPlayId.value = requestedPlayId?.takeIf { playId ->
+                    event.playing.any { it.playId == playId }
+                }
+
                 val playMedia = { exoPlayer: ExoPlayer, playback: Playback ->
                     viewModelScope.launch(Dispatchers.Main) {
                         exoPlayer.volume = if (playback.audio) 1F else 0F
@@ -435,6 +441,10 @@ class MeetingViewModel @AssistedInject constructor(
     private val _localVideoPlaybackActive = MutableStateFlow(false)
     val localVideoPlaybackActive: StateFlow<Boolean> = _localVideoPlaybackActive.asStateFlow()
 
+    // The playId of the last playback this app asked for; it may never have started.
+    private var requestedPlayId: String? = null
+
+    // The playId of this app's playback while eyeson lists it.
     private val _localVideoPlaybackPlayId = MutableStateFlow<String?>(null)
     val localVideoPlaybackPlayId: StateFlow<String?> = _localVideoPlaybackPlayId.asStateFlow()
 
@@ -1320,6 +1330,7 @@ class MeetingViewModel @AssistedInject constructor(
         name: String? = null,
         playerId: String = UUID.randomUUID().toString(),
     ): String {
+        requestedPlayId = playerId
         viewModelScope.launch {
             val mediaPlaybackResponse = eyesonMeeting.startVideoPlayback(
                 url = url,
@@ -1336,9 +1347,6 @@ class MeetingViewModel @AssistedInject constructor(
                 "startVideoPlayback: playId $playerId mediaPlaybackResponse $mediaPlaybackResponse",
                 error = !mediaPlaybackResponse.isSuccessful()
             )
-            if (mediaPlaybackResponse.isSuccessful()) {
-                _localVideoPlaybackPlayId.value = playerId
-            }
         }
 
         return playerId
