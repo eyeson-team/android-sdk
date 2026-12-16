@@ -38,6 +38,7 @@ import com.eyeson.sdk.utils.Logger
 import com.eyeson.sdk.utils.WebRTCUtils
 import com.eyeson.sdk.webrtc.PeerConnectionClient
 import com.eyeson.sdk.webrtc.PeerConnectionParameters
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -78,9 +79,25 @@ internal class CallLogic(
     private val cameraIsFrontFacing = AtomicBoolean(true)
 
     private val connectionStatisticsRepository = ConnectionStatisticsRepository()
+
+    // Guards the screen share state below, which several threads change. Never complete or call
+    // back while holding it.
+    private val screenShareLock = Any()
     private var screenCapturerService: ScreenCapturerService? = null
     private var screenCapturerServiceBound: Boolean = false
     private var screenCapturerServiceConnection: ServiceConnection? = null
+
+    // What startScreenShare() waits for: true once the share captures, false if it ends first.
+    private var pendingScreenShare: CompletableDeferred<Boolean>? = null
+    private var disconnected = false
+
+    private abstract inner class ScreenCapturerConnection : ServiceConnection {
+        override fun onServiceDisconnected(name: ComponentName) = endScreenShareForeground(this)
+
+        override fun onBindingDied(name: ComponentName) = endScreenShareForeground(this)
+
+        override fun onNullBinding(name: ComponentName) = endScreenShareForeground(this)
+    }
 
     var videoOptions = videoOptions
         set(value) {
@@ -269,31 +286,41 @@ internal class CallLogic(
             !mediaOptions.sendVideo -> null
 
             mediaProjectionPermissionResultData != null && notificationId != null && notification != null -> {
-                val connection: ServiceConnection = object : ServiceConnection {
+                val connection = object : ScreenCapturerConnection() {
                     override fun onServiceConnected(className: ComponentName, service: IBinder) {
-                        val binder = service as ScreenCapturerService.LocalBinder
-                        screenCapturerService = binder.getService()
-                        screenCapturerService?.startForegroundWithNotification(
-                            notificationId,
-                            notification
-                        )
-                        screenCapturerServiceBound = true
-                    }
-
-                    override fun onServiceDisconnected(arg0: ComponentName) {
-                        endScreenShareForeground()
+                        synchronized(screenShareLock) {
+                            if (screenCapturerServiceConnection !== this) {
+                                return
+                            }
+                            val binder = service as ScreenCapturerService.LocalBinder
+                            screenCapturerService = binder.getService()
+                            screenCapturerService?.startForegroundWithNotification(
+                                notificationId,
+                                notification
+                            )
+                            screenCapturerServiceBound = true
+                        }
                     }
                 }
 
-                val intent = Intent(context, ScreenCapturerService::class.java)
-                context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+                val bound = synchronized(screenShareLock) {
+                    if (disconnected) {
+                        false
+                    } else {
+                        screenCapturerServiceConnection = connection
+                        bindScreenCapturerService(connection)
+                    }
+                }
+                if (!bound) {
+                    endScreenShareForeground(connection)
+                }
 
                 ScreenCapturerAndroid(
                     mediaProjectionPermissionResultData,
                     object : MediaProjection.Callback() {
                         override fun onStop() {
                             Logger.d("ScreenCapturer stopped")
-                            endScreenShareForeground()
+                            endScreenShareForeground(connection)
                         }
                     })
             }
@@ -317,8 +344,15 @@ internal class CallLogic(
         }
     }
 
-    fun disconnectCall() {
-        endScreenShareForeground()
+    /**
+     * Ends the call and the screen share. Returns a waiting [startScreenShare]'s wait, which the
+     * caller completes with `false` outside its locks.
+     */
+    fun disconnectCall(): CompletableDeferred<Boolean>? {
+        synchronized(screenShareLock) {
+            disconnected = true
+        }
+        val waitingScreenShare = endScreenShare()
 
         remoteProxyVideoSink.setTarget(null)
         localProxyVideoSink.setTarget(null)
@@ -329,6 +363,8 @@ internal class CallLogic(
         // that are still buffered, and those emitted later by the asynchronous close above, so
         // none outlives the call it belongs to.
         _events.cancel()
+
+        return waitingScreenShare
     }
 
     fun setLocalVideoTarget(target: VideoSink?) {
@@ -339,68 +375,121 @@ internal class CallLogic(
         remoteProxyVideoSink.setTarget(target)
     }
 
-    fun startScreenShare(
+    /**
+     * Replaces the camera with the screen and suspends until it captures (`true`), or returns
+     * `false` if it can't start or ends first. Don't block the main thread while waiting: the
+     * service connects there. Cancelling only ends the wait.
+     */
+    suspend fun startScreenShare(
         mediaProjectionPermissionResultData: Intent,
         notificationId: Int,
         notification: Notification,
-        asPresentation: Boolean,
-        enablePresentation: () -> Unit,
     ): Boolean {
         if (!mediaOptions.sendVideo) {
             Logger.w("Screen share is not possible in a meeting that does not send video")
             return false
         }
 
-        if (screenCapturerServiceBound) {
-            return false
-        }
-
-        screenCapturerServiceConnection = object : ServiceConnection {
+        val started = CompletableDeferred<Boolean>()
+        val connection = object : ScreenCapturerConnection() {
             override fun onServiceConnected(className: ComponentName, service: IBinder) {
-                val binder = service as ScreenCapturerService.LocalBinder
-                screenCapturerService = binder.getService()
-                screenCapturerService?.startForegroundWithNotification(notificationId, notification)
+                val self = this
+                synchronized(screenShareLock) {
+                    if (screenCapturerServiceConnection !== self) {
+                        return
+                    }
 
-                val screenCapturer = ScreenCapturerAndroid(
-                    mediaProjectionPermissionResultData,
-                    object : MediaProjection.Callback() {
-                        override fun onStop() {
-                            Logger.d("ScreenCapturer stopped")
-                            endScreenShareForeground()
+                    val binder = service as ScreenCapturerService.LocalBinder
+                    screenCapturerService = binder.getService()
+                    screenCapturerService?.startForegroundWithNotification(
+                        notificationId,
+                        notification
+                    )
+                    screenCapturerServiceBound = true
+
+                    val screenCapturer = ScreenCapturerAndroid(
+                        mediaProjectionPermissionResultData,
+                        object : MediaProjection.Callback() {
+                            override fun onStop() {
+                                Logger.d("ScreenCapturer stopped")
+                                endScreenShareForeground(self)
+                            }
+                        })
+
+                    // Queued under the lock, so a stopScreenShare()'s camera is queued after it.
+                    peerConnectionClient.replaceVideoCapturer(
+                        capturer = screenCapturer,
+                        videoEnabledOnStart = true,
+                    ) {
+                        if (peerConnectionClient.isScreencastActive()) {
+                            started.complete(true)
+                        } else {
+                            endScreenShareForeground(self)
+                            started.complete(false)
                         }
-                    })
-
-                peerConnectionClient.replaceVideoCapturer(
-                    capturer = screenCapturer,
-                    videoEnabledOnStart = true,
-                )
-
-                if (asPresentation) {
-                    enablePresentation()
+                    }
                 }
-
-                screenCapturerServiceBound = true
             }
-
-            override fun onServiceDisconnected(arg0: ComponentName) {
-                endScreenShareForeground()
-            }
-        }.also {
-            val intent = Intent(context, ScreenCapturerService::class.java)
-            context.bindService(intent, it, Context.BIND_AUTO_CREATE)
         }
 
-        return true
+        val bound = synchronized(screenShareLock) {
+            if (disconnected || screenCapturerServiceBound || screenCapturerServiceConnection != null) {
+                return false
+            }
+            screenCapturerServiceConnection = connection
+            pendingScreenShare = started
+            bindScreenCapturerService(connection)
+        }
+        if (!bound) {
+            // A failed bindService() still needs its connection released.
+            endScreenShareForeground(connection)
+        }
+
+        return started.await()
     }
 
-    private fun endScreenShareForeground() {
-        screenCapturerService?.endForeground()
-        screenCapturerServiceConnection?.let {
-            context.unbindService(it)
+    private fun bindScreenCapturerService(connection: ServiceConnection): Boolean {
+        val bound = try {
+            val intent = Intent(context, ScreenCapturerService::class.java)
+            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        } catch (e: SecurityException) {
+            Logger.e("Binding the screen capture service failed: $e")
+            false
         }
-        screenCapturerServiceConnection = null
-        screenCapturerService = null
-        screenCapturerServiceBound = false
+        if (!bound) {
+            Logger.w("Screen capture service could not be bound")
+        }
+        return bound
+    }
+
+    // Like endScreenShare(), and releases the wait. Never call it holding a lock.
+    private fun endScreenShareForeground(connection: ServiceConnection? = null) {
+        endScreenShare(connection)?.complete(false)
+    }
+
+    // Returns the wait instead of completing it: completing can resume the caller at once, which
+    // may start the next share, so never do it under screenShareLock. With a connection, only that
+    // share ends, so a late callback leaves the next one alone.
+    private fun endScreenShare(connection: ServiceConnection? = null): CompletableDeferred<Boolean>? {
+        synchronized(screenShareLock) {
+            if (connection != null && connection !== screenCapturerServiceConnection) {
+                return null
+            }
+
+            screenCapturerService?.endForeground()
+            screenCapturerServiceConnection?.let {
+                try {
+                    context.unbindService(it)
+                } catch (e: IllegalArgumentException) {
+                    Logger.w("Screen capture service was not bound: $e")
+                }
+            }
+            screenCapturerServiceConnection = null
+            screenCapturerService = null
+            screenCapturerServiceBound = false
+
+            return pendingScreenShare.also { pendingScreenShare = null }
+        }
     }
 
     fun stopScreenShare(resumeLocalVideo: Boolean) {

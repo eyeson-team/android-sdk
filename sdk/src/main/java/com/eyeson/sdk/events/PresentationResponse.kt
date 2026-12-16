@@ -1,10 +1,10 @@
 package com.eyeson.sdk.events
 
+/**
+ * The API's answer to `EyesonMeeting.setVideoAsPresentation` and `EyesonMeeting.stopPresentation`.
+ */
 public enum class PresentationResponse(public val responseCode: Int) {
-    /**
-     * The request got no response, e.g. because of a network failure, or one with a status code
-     * not listed here.
-     */
+    /** No meeting, no response (e.g. a network failure), or a status code not listed here. */
     UNSPECIFIED(-7),
     OK(200),
     CREATED(201),

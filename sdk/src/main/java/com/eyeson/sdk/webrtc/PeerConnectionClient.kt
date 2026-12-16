@@ -801,11 +801,17 @@ internal class PeerConnectionClient(
         return localVideoTrack
     }
 
+    /**
+     * @param onReplaced Runs on the executor once [capturer] is in place (without video: after
+     *                   the queued tasks). Never on the calling thread, so callers may hold a lock.
+     */
     fun replaceVideoCapturer(
         capturer: VideoCapturer?,
         videoEnabledOnStart: Boolean,
+        onReplaced: (() -> Unit)? = null,
     ) {
         if (!peerConnectionParameters.sendVideo) {
+            onReplaced?.let { executor.execute(it) }
             return
         }
         executor.execute {
@@ -840,6 +846,8 @@ internal class PeerConnectionClient(
             applyVideoMaxBitrate(activeVideoMaxBitrate)
             applyScaleResolutionDownBy(activeScaleResolutionDownBy)
         }
+        // The executor is serial, so this runs after the replacement above.
+        onReplaced?.let { executor.execute(it) }
     }
 
     fun startVideoSource() {
