@@ -23,6 +23,10 @@ Use `production` task names only. Other flavors come from gitignored `*/flavor-c
 and don't exist on a fresh clone. Don't run bare `./gradlew test` — it fans out across every flavor ×
 build type.
 
+`:sdk` unit tests run on a JDK 25 toolchain (Robolectric on the target SDK needs Java 21+), whatever
+JDK runs Gradle. Gradle doesn't download one: without an installed JDK 25 (Android Studio's JBR
+counts when building there) they fail with "No matching toolchains found".
+
 There is no CI, no linter/formatter and no API dump check, so compilation and careful review are
 the safety nets. WebRTC, signalling or meeting-UI changes need the demo app run against a live meeting.
 
@@ -117,7 +121,9 @@ Nothing checks binary compatibility, so review each public change by hand. Commo
 - **`VideoRenderer`**: layout/EGL methods require the main thread; frame callbacks run on WebRTC
   threads. Never call `release()` from a frame callback.
 - **Build**: new repositories go in `settings.gradle.kts`. `consumer-rules.pro` and the tail of
-  `sdk/proguard-rules.pro` duplicate rules — change both. Don't add `jvmToolchain(...)`.
+  `sdk/proguard-rules.pro` duplicate rules — change both. Don't add `jvmToolchain(...)`:
+  compilation and the published bytecode stay on Java 17; only `:sdk`'s unit tests have a
+  `javaLauncher` toolchain.
 - **Line endings**: many files are CRLF (`core.autocrlf=true`). Don't normalise them.
 - **Git**: the branch may hold someone else's uncommitted work. Commit only your own paths
   (`git commit -- <path>...`); no `git add -A`, `stash` or `reset --hard` without looking first.

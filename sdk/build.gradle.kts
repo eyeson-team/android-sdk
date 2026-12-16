@@ -56,6 +56,25 @@ android {
     testOptions {
         // Robolectric needs the merged manifest and resources to build its Application.
         unitTests.isIncludeAndroidResources = true
+        // Robolectric on the target SDK needs Java 21+, so tests run on an installed JDK 25 (like
+        // Android Studio's JBR); the build stays on Java 17. Flags per
+        // https://robolectric.org/getting-started/#running-with-java-17-and-higher
+        unitTests.all {
+            it.javaLauncher.set(
+                javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) }
+            )
+            it.jvmArgs(
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                "--add-opens=java.base/java.io=ALL-UNNAMED",
+                "--add-opens=java.base/java.net=ALL-UNNAMED",
+                "--add-opens=java.base/java.security=ALL-UNNAMED",
+                "--add-opens=java.base/java.text=ALL-UNNAMED",
+                "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
+                "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
+                "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+            )
+        }
     }
 
     namespace = "com.eyeson.sdk"
